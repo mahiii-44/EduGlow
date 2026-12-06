@@ -55,34 +55,31 @@ app = FastAPI(
 )
 
 
-# CORS Security Configuration
-frontend_url = os.getenv(
-    "FRONTEND_URL",
-    "http://localhost:5173"
-)
+# CORS Configuration
+default_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://edu-glow-five.vercel.app"
+]
 
-allowed_origins = [
-    origin.strip()
+frontend_url = os.getenv("FRONTEND_URL", "")
+
+environment_origins = [
+    origin.strip().rstrip("/")
     for origin in frontend_url.split(",")
     if origin.strip()
 ]
+
+allowed_origins = list(set(default_origins + environment_origins))
+
+print("CORS allowed origins:", allowed_origins)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=[
-        "GET",
-        "POST",
-        "PUT",
-        "DELETE",
-        "OPTIONS"
-    ],
-    allow_headers=[
-        "Authorization",
-        "Content-Type",
-        "X-Admin-Setup-Key"
-    ]
+    allow_methods=["*"],
+    allow_headers=["*"]
 )
 
 
