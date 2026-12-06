@@ -5,6 +5,7 @@ from fastapi import (
     HTTPException,
     Request
 )
+
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -22,20 +23,32 @@ router = APIRouter(
 )
 
 
-@router.post("/ask", response_model=DoubtResponse)
+@router.post(
+    "/ask",
+    response_model=DoubtResponse
+)
 @limiter.limit("10 per minute")
 def ask_doubt(
     request: Request,
     doubt: DoubtRequest,
     current_user: dict = Depends(get_current_user)
 ):
+
+    # --------------------------------------------------
+    # STUDENT DETAILS
+    # --------------------------------------------------
+
     class_id = current_user["class_id"]
     user_id = str(current_user["_id"])
 
-    # Create or validate conversation ID
+    # --------------------------------------------------
+    # CREATE OR VALIDATE CONVERSATION
+    # --------------------------------------------------
+
     conversation_id = doubt.conversation_id
 
     if conversation_id:
+
         existing_conversation = db.chat_history.find_one({
             "conversation_id": conversation_id,
             "user_id": user_id
@@ -46,10 +59,14 @@ def ask_doubt(
                 status_code=404,
                 detail="Conversation not found"
             )
+
     else:
         conversation_id = str(uuid4())
 
-    # Retrieve previous conversation messages
+    # --------------------------------------------------
+    # GET PREVIOUS MESSAGES
+    # --------------------------------------------------
+
     previous_messages = list(
         db.chat_history.find(
             {
@@ -59,24 +76,49 @@ def ask_doubt(
             {
                 "_id": 0,
                 "question": 1,
-                "answer": 1
+                "answer": 1,
+                "chapter_number": 1
             }
-        ).sort("created_at", -1).limit(5)
+        ).sort(
+            "created_at",
+            -1
+        ).limit(5)
     )
 
-    # Convert messages into chronological order
+    # Convert to chronological order
     previous_messages.reverse()
 
-    # Generate AI answer with conversation memory
+    # --------------------------------------------------
+    # DETERMINE ACTIVE CHAPTER
+    # --------------------------------------------------
+
+    chapter_number = doubt.chapter_number
+
+    # If the student has not selected a new chapter,
+    # continue using the previous conversation chapter.
+    if chapter_number is None and previous_messages:
+
+        chapter_number = previous_messages[-1].get(
+            "chapter_number"
+        )
+
+    # --------------------------------------------------
+    # GENERATE AI ANSWER
+    # --------------------------------------------------
+
     answer = ask_textbook_question(
         question=doubt.question,
         class_id=class_id,
         subject=doubt.subject,
         language=doubt.language,
-        conversation_history=previous_messages
+        conversation_history=previous_messages,
+        chapter_number=chapter_number
     )
 
-    # Save current conversation message
+    # --------------------------------------------------
+    # SAVE CHAT HISTORY
+    # --------------------------------------------------
+
     chat_record = {
         "conversation_id": conversation_id,
         "user_id": user_id,
@@ -85,10 +127,15 @@ def ask_doubt(
         "class_id": class_id,
         "subject": doubt.subject,
         "language": doubt.language,
+        "chapter_number": chapter_number,
         "created_at": datetime.now(timezone.utc)
     }
 
     db.chat_history.insert_one(chat_record)
+
+    # --------------------------------------------------
+    # API RESPONSE
+    # --------------------------------------------------
 
     return {
         "question": doubt.question,
@@ -96,5 +143,6 @@ def ask_doubt(
         "class_id": class_id,
         "subject": doubt.subject,
         "language": doubt.language,
+        "chapter_number": chapter_number,
         "conversation_id": conversation_id
     }

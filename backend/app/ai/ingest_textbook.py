@@ -8,7 +8,11 @@ from app.ai.text_chunker import split_text_into_chunks
 from app.database.connection import db
 
 
-PDF_NAME = "class-10-mathematics-tamil-medium.pdf"
+# --------------------------------------------------
+# PDF CONFIGURATION
+# --------------------------------------------------
+
+PDF_NAME = "class-10-mathematics-tamil-medium-compressed.pdf"
 
 PDF_PATH = (
     Path(__file__).resolve().parents[2]
@@ -17,162 +21,360 @@ PDF_PATH = (
     / PDF_NAME
 )
 
-CHAPTER_NUMBER = 1
-CHAPTER_TITLE = "உறவுகளும் சார்புகளும்"
+CLASS_ID = 10
+SUBJECT_NAME = "Mathematics"
+MEDIUM = "Tamil"
 
-START_PAGE = 7
-END_PAGE = 42
-
-# Tentative mapping: PDF page 8 = printed page 2
+# PDF page = Printed textbook page + 6
 PRINTED_PAGE_OFFSET = 6
 
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
 
 
-def ingest_textbook():
+# --------------------------------------------------
+# CHAPTER CONFIGURATION
+# --------------------------------------------------
+
+CHAPTERS = [
+    {
+        "chapter_number": 1,
+        "chapter_title": "உறவுகளும் சார்புகளும்",
+        "start_page": 7,
+        "end_page": 42
+    },
+    {
+        "chapter_number": 2,
+        "chapter_title": "எண்களும் தொடர்வரிசைகளும்",
+        "start_page": 43,
+        "end_page": 91
+    },
+    {
+        "chapter_number": 3,
+        "chapter_title": "இயற்கணிதம்",
+        "start_page": 92,
+        "end_page": 170
+    },
+    {
+        "chapter_number": 4,
+        "chapter_title": "வடிவியல்",
+        "start_page": 171,
+        "end_page": 215
+    },
+    {
+        "chapter_number": 5,
+        "chapter_title": "ஆயத்தொலை வடிவியல்",
+        "start_page": 216,
+        "end_page": 252
+    },
+    {
+        "chapter_number": 6,
+        "chapter_title": "முக்கோணவியல்",
+        "start_page": 253,
+        "end_page": 282
+    },
+    {
+        "chapter_number": 7,
+        "chapter_title": "அளவியல்",
+        "start_page": 283,
+        "end_page": 314
+    },
+    {
+        "chapter_number": 8,
+        "chapter_title": "புள்ளியியலும் நிகழ்தகவும்",
+        "start_page": 315,
+        "end_page": 352
+    }
+]
+
+
+# --------------------------------------------------
+# STEP 1: VALIDATE PDF
+# --------------------------------------------------
+
+def validate_pdf():
 
     if not PDF_PATH.exists():
         raise FileNotFoundError(
             f"Textbook PDF not found: {PDF_PATH}"
         )
 
-    print("\nStarting Chapter 1 ingestion...")
+    import pymupdf
 
-    # Step 1: Extract all pages before modifying MongoDB
-    result = extract_text_from_pdf(
-        str(PDF_PATH),
-        start_page=START_PAGE,
-        end_page=END_PAGE
-    )
+    with pymupdf.open(PDF_PATH) as pdf:
 
-    expected_pages = END_PAGE - START_PAGE + 1
+        total_pages = len(pdf)
 
-    if result["extracted_pages"] != expected_pages:
-        raise RuntimeError(
-            f"Expected {expected_pages} pages, "
-            f"but extracted {result['extracted_pages']}. "
-            "Existing database data was not modified."
-        )
+    print("\nPDF:", PDF_NAME)
+    print("Total PDF pages:", total_pages)
 
-    if result["failed_ocr_pages"]:
-        raise RuntimeError(
-            f"OCR failed on pages: {result['failed_ocr_pages']}. "
-            "Existing database data was not modified."
-        )
+    for chapter in CHAPTERS:
 
-    extracted_page_numbers = {
-        page["page_number"]
-        for page in result["pages"]
-    }
+        if chapter["end_page"] > total_pages:
+            raise ValueError(
+                f"Chapter {chapter['chapter_number']} "
+                "page range exceeds PDF page count."
+            )
 
-    expected_page_numbers = set(
-        range(START_PAGE, END_PAGE + 1)
-    )
+        if chapter["start_page"] > chapter["end_page"]:
+            raise ValueError(
+                f"Invalid page range for Chapter "
+                f"{chapter['chapter_number']}."
+            )
 
-    if extracted_page_numbers != expected_page_numbers:
-        raise RuntimeError(
-            "Some PDF pages are missing. "
-            "Existing database data was not modified."
-        )
+    return total_pages
 
-    # Step 2: Prepare new chunks
-    collection = db["textbook_chunks"]
 
-    documents = []
-    chunk_index = 0
+# --------------------------------------------------
+# STEP 2: EXTRACT AND PREPARE ALL CHAPTERS
+# --------------------------------------------------
+
+def prepare_all_chapters():
+
+    all_documents = []
+    chapter_reports = []
 
     batch_id = str(uuid4())
     ingestion_time = datetime.now(timezone.utc)
 
-    print("\nPreparing textbook chunks...")
+    print("\nStarting 8-chapter textbook ingestion...")
 
-    for page in result["pages"]:
+    for chapter in CHAPTERS:
 
-        pdf_page_number = page["page_number"]
+        chapter_number = chapter["chapter_number"]
+        chapter_title = chapter["chapter_title"]
 
-        printed_page_number = (
-            pdf_page_number - PRINTED_PAGE_OFFSET
+        start_page = chapter["start_page"]
+        end_page = chapter["end_page"]
+
+        expected_pages = end_page - start_page + 1
+
+        print("\n-----------------------------------")
+        print(f"Chapter {chapter_number}: {chapter_title}")
+        print(f"PDF pages: {start_page} to {end_page}")
+        print("-----------------------------------")
+
+        # Extract chapter pages
+        result = extract_text_from_pdf(
+            str(PDF_PATH),
+            start_page=start_page,
+            end_page=end_page
         )
 
-        chunks = split_text_into_chunks(
-            page["text"],
-            chunk_size=CHUNK_SIZE,
-            overlap=CHUNK_OVERLAP
+        # Validate extracted page count
+        if result["extracted_pages"] != expected_pages:
+
+            raise RuntimeError(
+                f"Chapter {chapter_number}: Expected "
+                f"{expected_pages} pages but extracted "
+                f"{result['extracted_pages']}. "
+                "Database was not modified."
+            )
+
+        # Validate OCR failures
+        if result["failed_ocr_pages"]:
+
+            raise RuntimeError(
+                f"Chapter {chapter_number}: OCR failed on "
+                f"pages {result['failed_ocr_pages']}. "
+                "Database was not modified."
+            )
+
+        # Validate page numbers
+        extracted_page_numbers = {
+            page["page_number"]
+            for page in result["pages"]
+        }
+
+        expected_page_numbers = set(
+            range(start_page, end_page + 1)
         )
 
-        for chunk in chunks:
+        if extracted_page_numbers != expected_page_numbers:
 
-            documents.append({
+            raise RuntimeError(
+                f"Chapter {chapter_number}: Missing PDF pages. "
+                "Database was not modified."
+            )
 
-                "class_id": 10,
-                "subject_name": "Mathematics",
-                "medium": "Tamil",
+        chapter_chunk_count = 0
 
-                "source_file": PDF_NAME,
+        # Prepare chunks
+        for page in result["pages"]:
 
-                "chapter_number": CHAPTER_NUMBER,
-                "chapter_title": CHAPTER_TITLE,
+            pdf_page_number = page["page_number"]
 
-                "page_number": pdf_page_number,
-                "printed_page_number": printed_page_number,
+            printed_page_number = (
+                pdf_page_number - PRINTED_PAGE_OFFSET
+            )
 
-                "chunk_index": chunk_index,
-                "text": chunk,
+            chunks = split_text_into_chunks(
+                page["text"],
+                chunk_size=CHUNK_SIZE,
+                overlap=CHUNK_OVERLAP
+            )
 
-                "used_ocr": page["used_ocr"],
-                "ocr_failed": page["ocr_failed"],
-                "has_ocr_errors": page["has_ocr_errors"],
+            for chunk in chunks:
 
-                "text_length": len(chunk),
+                if not chunk.strip():
+                    continue
 
-                "ingestion_batch_id": batch_id,
+                document = {
 
-                "status": "active",
-                "created_at": ingestion_time
+                    "class_id": CLASS_ID,
+                    "subject_name": SUBJECT_NAME,
+                    "medium": MEDIUM,
 
-            })
+                    "source_file": PDF_NAME,
 
-            chunk_index += 1
+                    "chapter_number": chapter_number,
+                    "chapter_title": chapter_title,
 
-    if not documents:
+                    "page_number": pdf_page_number,
+                    "printed_page_number": printed_page_number,
+
+                    "chunk_index": chapter_chunk_count,
+
+                    "text": chunk,
+                    "text_length": len(chunk),
+
+                    "used_ocr": page["used_ocr"],
+                    "ocr_failed": page["ocr_failed"],
+                    "has_ocr_errors": page["has_ocr_errors"],
+
+                    "ingestion_batch_id": batch_id,
+
+                    "status": "active",
+                    "created_at": ingestion_time
+                }
+
+                all_documents.append(document)
+
+                chapter_chunk_count += 1
+
+        if chapter_chunk_count == 0:
+
+            raise RuntimeError(
+                f"Chapter {chapter_number} produced no chunks. "
+                "Database was not modified."
+            )
+
+        chapter_reports.append({
+
+            "chapter_number": chapter_number,
+            "chapter_title": chapter_title,
+            "start_page": start_page,
+            "end_page": end_page,
+            "extracted_pages": result["extracted_pages"],
+            "ocr_pages": len(result["ocr_pages"]),
+            "chunks": chapter_chunk_count
+
+        })
+
+        print("Pages extracted:", result["extracted_pages"])
+        print("OCR pages:", len(result["ocr_pages"]))
+        print("Chunks prepared:", chapter_chunk_count)
+
+    if not all_documents:
+
         raise RuntimeError(
             "No textbook chunks were generated. "
-            "Existing database data was not modified."
+            "Database was not modified."
         )
 
-    print("Pages extracted:", result["extracted_pages"])
-    print("OCR pages:", len(result["ocr_pages"]))
-    print("Chunks prepared:", len(documents))
-    print("Batch ID:", batch_id)
+    return all_documents, chapter_reports, batch_id
 
-    # Step 3: Insert new chunks first
-    # Old chunks remain untouched if insertion fails.
-    print("\nInserting new chunks...")
 
-    insert_result = collection.insert_many(
-        documents,
-        ordered=True
-    )
+# --------------------------------------------------
+# STEP 3: INSERT NEW CHUNKS
+# --------------------------------------------------
 
-    new_ids = insert_result.inserted_ids
+def insert_new_chunks(collection, documents, batch_id):
 
-    if len(new_ids) != len(documents):
-        raise RuntimeError(
-            "Not all chunks were inserted. "
-            "Previous chunks have been preserved."
+    print("\nInserting new textbook chunks...")
+
+    try:
+
+        insert_result = collection.insert_many(
+            documents,
+            ordered=True
         )
 
-    # Step 4: Remove previous chunks only after successful insertion
-    print("\nRemoving previous Chapter 1 chunks...")
+        new_ids = insert_result.inserted_ids
+
+        if len(new_ids) != len(documents):
+
+            raise RuntimeError(
+                "Inserted chunk count does not match "
+                "prepared chunk count."
+            )
+
+        # Verify inserted batch
+        inserted_count = collection.count_documents({
+            "ingestion_batch_id": batch_id,
+            "status": "active"
+        })
+
+        if inserted_count != len(documents):
+
+            raise RuntimeError(
+                "Database verification failed after insertion."
+            )
+
+        print("New chunks inserted:", inserted_count)
+
+        return new_ids
+
+    except Exception:
+
+        # Roll back any partially inserted new batch.
+        collection.delete_many({
+            "ingestion_batch_id": batch_id
+        })
+
+        raise
+
+
+# --------------------------------------------------
+# STEP 4: REPLACE OLD CHUNKS
+# --------------------------------------------------
+
+def replace_old_chunks(collection, new_ids):
+
+    print("\nReplacing previous Class 10 Tamil Mathematics chunks...")
 
     delete_result = collection.delete_many({
-        "source_file": PDF_NAME,
-        "chapter_number": CHAPTER_NUMBER,
-        "_id": {"$nin": new_ids}
+
+        "class_id": CLASS_ID,
+        "subject_name": SUBJECT_NAME,
+        "medium": MEDIUM,
+
+        "chapter_number": {
+            "$in": [
+                chapter["chapter_number"]
+                for chapter in CHAPTERS
+            ]
+        },
+
+        "status": "active",
+
+        "_id": {
+            "$nin": new_ids
+        }
+
     })
 
-    # Step 5: Create indexes
+    print("Old chunks deleted:", delete_result.deleted_count)
+
+    return delete_result.deleted_count
+
+
+# --------------------------------------------------
+# STEP 5: CREATE DATABASE INDEXES
+# --------------------------------------------------
+
+def create_indexes(collection):
+
     collection.create_index([
         ("class_id", 1),
         ("subject_name", 1),
@@ -190,18 +392,90 @@ def ingest_textbook():
         "ingestion_batch_id"
     )
 
-    # Step 6: Final report
-    print("\nChapter 1 ingestion successful!")
+    print("Database indexes created.")
 
-    print("PDF:", PDF_NAME)
-    print("PDF pages:", START_PAGE, "to", END_PAGE)
-    print("Pages extracted:", result["extracted_pages"])
-    print("OCR pages:", len(result["ocr_pages"]))
-    print("OCR failed pages:", len(result["failed_ocr_pages"]))
-    print("New chunks inserted:", len(new_ids))
-    print("Old chunks deleted:", delete_result.deleted_count)
+
+# --------------------------------------------------
+# MAIN INGESTION FUNCTION
+# --------------------------------------------------
+
+def ingest_textbook():
+
+    print("\n===================================")
+    print("EDUGLOW TEXTBOOK INGESTION")
+    print("Class 10 - Mathematics - Tamil")
+    print("===================================")
+
+    # Validate PDF first
+    validate_pdf()
+
+    # Prepare all 8 chapters before database changes
+    documents, reports, batch_id = prepare_all_chapters()
+
+    collection = db["textbook_chunks"]
+
+    # Create indexes before inserting data
+    create_indexes(collection)
+
+    print("\nTotal chunks prepared:", len(documents))
     print("Batch ID:", batch_id)
+
+    # Insert and verify new chunks
+    new_ids = insert_new_chunks(
+        collection,
+        documents,
+        batch_id
+    )
+
+    # Delete old chunks only after successful verification
+    try:
+
+        deleted_count = replace_old_chunks(
+            collection,
+            new_ids
+        )
+
+    except Exception as error:
+
+        print(
+            "\nWARNING: New chunks were inserted, "
+            "but old chunks could not be deleted."
+        )
+
+        print("Error:", error)
+
+        raise
+
+    # Final report
+    print("\n===================================")
+    print("TEXTBOOK INGESTION SUCCESSFUL!")
+    print("===================================")
+
+    print("Class:", CLASS_ID)
+    print("Subject:", SUBJECT_NAME)
+    print("Medium:", MEDIUM)
+    print("PDF:", PDF_NAME)
+
+    print("\nCHAPTER REPORT")
+
+    for report in reports:
+
+        print(
+            f"Chapter {report['chapter_number']}: "
+            f"{report['chapter_title']} | "
+            f"Pages: {report['start_page']}-{report['end_page']} | "
+            f"Extracted: {report['extracted_pages']} | "
+            f"OCR: {report['ocr_pages']} | "
+            f"Chunks: {report['chunks']}"
+        )
+
+    print("\nTotal new chunks:", len(new_ids))
+    print("Total old chunks deleted:", deleted_count)
+    print("Batch ID:", batch_id)
+
+    print("\nAll 8 chapters are now indexed!")
 
 
 if __name__ == "__main__":
+
     ingest_textbook()

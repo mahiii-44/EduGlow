@@ -121,6 +121,34 @@ def get_quizzes(
         "quizzes": quiz_list
     }
 
+@router.get("/admin/all")
+def get_all_questions_for_admin(
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+    items = list(
+        db.questions.find({"status": "active"}).sort("created_at", -1)
+    )
+
+    return {
+        "total_questions": len(items),
+        "questions": [
+            {
+                "question_id": str(item["_id"]),
+                "question": item.get("question"),
+                "options": item.get("options", []),
+                "correct_answer": item.get("correct_answer"),
+                "explanation": item.get("explanation", ""),
+                "class_id": item.get("class_id"),
+                "subject": item.get("subject"),
+                "chapter": item.get("chapter"),
+                "difficulty": item.get("difficulty", "Medium")
+            }
+            for item in items
+        ]
+    }
 
 # 3. Get Single Quiz
 @router.get("/{quiz_id}")
@@ -166,6 +194,30 @@ def get_single_quiz(
         "total_questions": quiz["total_questions"]
     }
 
+@router.put("/{quiz_id}")
+def update_quiz(
+    quiz_id: str,
+    quiz: QuizCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+    if not ObjectId.is_valid(quiz_id):
+        raise HTTPException(status_code=400, detail="Invalid quiz ID")
+
+    result = db.quizzes.update_one(
+        {"_id": ObjectId(quiz_id), "status": "active"},
+        {"$set": {
+            **quiz.model_dump(),
+            "updated_at": datetime.now(timezone.utc)
+        }}
+    )
+
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Quiz not found")
+
+    return {"message": "Quiz updated successfully"}
 
 # 4. Delete Quiz (Admin Only)
 @router.delete("/{quiz_id}")

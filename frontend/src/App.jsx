@@ -1,13 +1,100 @@
+
 import { useEffect, useState } from 'react'
 import {
   BookOpen, BrainCircuit, GraduationCap, Sparkles,
   ArrowLeft, Calculator, FlaskConical, Globe,
   Languages, BookText, ChevronRight, FileText,
-  Download, ExternalLink, BookMarked, LogIn,
-  LogOut, Mail, Lock
+  Download, ExternalLink, LogIn, LogOut,
+  MessageCircle, Send, RefreshCw, Trophy,
+  BarChart3, ClipboardList, CheckCircle,
+  XCircle, History
 } from 'lucide-react'
 
 import API from './api'
+import AdminPanel from './components/AdminPanel'
+
+// Normalize text for duplicate comparison
+const normalizeText = (value) =>
+  String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+
+// Remove duplicate records
+const removeDuplicates = (items, getKey) => {
+  if (!Array.isArray(items)) return []
+
+  const seen = new Set()
+
+  return items.filter((item, index) => {
+    const key = getKey(item, index)
+
+    if (!key || seen.has(key)) return false
+
+    seen.add(key)
+    return true
+  })
+}
+
+// Clean quiz history
+const cleanQuizHistory = (items) => {
+  if (!Array.isArray(items)) return []
+
+  const completed = items.filter((item) =>
+    String(item.status || '').toLowerCase() === 'completed' &&
+    item.score !== undefined &&
+    item.score !== null
+  )
+
+  return removeDuplicates(completed, (item) => {
+    const id = item.attempt_id || item._id || item.id
+
+    return id
+      ? String(id)
+      : JSON.stringify(item)
+  })
+}
+
+// Clean duplicate study notes
+const cleanStudyNotes = (items) =>
+  removeDuplicates(items, (item) => {
+    const title = normalizeText(item.title)
+    const subject = normalizeText(
+      item.subject_name || item.subject
+    )
+    const content = normalizeText(
+      item.content || item.notes || item.description
+    )
+
+    return `${title}|${subject}|${content}`
+  })
+
+// Clean duplicate PDF materials
+const cleanPdfMaterials = (items) =>
+  removeDuplicates(items, (item) => {
+    const fileName = normalizeText(
+      item.filename ||
+      item.file_name ||
+      item.original_filename
+    )
+
+    const title = normalizeText(item.title)
+    const subject = normalizeText(item.subject_name)
+    const chapter = String(item.chapter_number || '')
+
+    if (fileName) {
+      return `${fileName}|${title}|${subject}|${chapter}`
+    }
+
+    const id = item.pdf_id || item._id || item.id
+
+    return id
+      ? String(id)
+      : `${title}|${subject}|${chapter}`
+  })
+
+// Existing quiz ID
+const QUIZ_ID = '6b1307aad282e3415af6574a'
 
 const features = [
   {
@@ -28,50 +115,24 @@ const features = [
 ]
 
 const subjectIcons = [
-  Calculator,
-  FlaskConical,
-  Globe,
-  Languages,
-  BookText
+  Calculator, FlaskConical, Globe, Languages, BookText
 ]
-
-// Read API errors, including Blob responses
-const getPdfErrorMessage = async (err) => {
-  const data = err.response?.data
-
-  if (data instanceof Blob) {
-    try {
-      const errorText = await data.text()
-
-      try {
-        const errorJson = JSON.parse(errorText)
-        return errorJson.detail || errorJson.message || errorText
-      } catch {
-        return errorText || 'Unable to read PDF response.'
-      }
-    } catch {
-      return 'Unable to read the server error response.'
-    }
-  }
-
-  return (
-    data?.detail ||
-    data?.message ||
-    err.message ||
-    'Unable to process PDF. Please try again.'
-  )
-}
 
 export default function App() {
   const [backendStatus, setBackendStatus] = useState('Checking...')
 
+  // Authentication
   const [currentUser, setCurrentUser] = useState(null)
   const [authChecking, setAuthChecking] = useState(true)
+  const [adminChecking, setAdminChecking] = useState(false)
+  const [isAdmin, setIsAdmin] = useState(false)
+
   const [loginEmail, setLoginEmail] = useState('')
   const [loginPassword, setLoginPassword] = useState('')
   const [loginLoading, setLoginLoading] = useState(false)
   const [loginError, setLoginError] = useState('')
 
+  // Academic navigation
   const [classes, setClasses] = useState([])
   const [selectedClass, setSelectedClass] = useState(null)
   const [subjects, setSubjects] = useState([])
@@ -79,31 +140,76 @@ export default function App() {
   const [chapters, setChapters] = useState([])
   const [selectedChapter, setSelectedChapter] = useState(null)
 
+  // Materials
   const [studyMaterials, setStudyMaterials] = useState([])
   const [pdfMaterials, setPdfMaterials] = useState([])
   const [expandedNotes, setExpandedNotes] = useState({})
+  const [materialLoading, setMaterialLoading] = useState(false)
   const [pdfLoading, setPdfLoading] = useState(false)
   const [pdfError, setPdfError] = useState('')
   const [pdfActionLoading, setPdfActionLoading] = useState('')
 
+  // Loading and errors
   const [classLoading, setClassLoading] = useState(false)
   const [subjectLoading, setSubjectLoading] = useState(false)
   const [chapterLoading, setChapterLoading] = useState(false)
-  const [materialLoading, setMaterialLoading] = useState(false)
-
   const [error, setError] = useState('')
+
+  // AI Doubt Assistant
+  const [doubtLanguage, setDoubtLanguage] = useState('Tamil')
+  const [doubtQuestion, setDoubtQuestion] = useState('')
+  const [doubtMessages, setDoubtMessages] = useState([])
+  const [doubtConversationId, setDoubtConversationId] = useState(null)
+  const [doubtLoading, setDoubtLoading] = useState(false)
+  const [doubtError, setDoubtError] = useState('')
+
+  // Quiz
+  const [quiz, setQuiz] = useState(null)
+  const [quizQuestions, setQuizQuestions] = useState([])
+  const [quizAnswers, setQuizAnswers] = useState({})
+  const [attemptId, setAttemptId] = useState(null)
+  const [quizLoading, setQuizLoading] = useState(false)
+  const [quizSubmitting, setQuizSubmitting] = useState(false)
+  const [quizResult, setQuizResult] = useState(null)
+  const [quizError, setQuizError] = useState('')
+  const [quizHistory, setQuizHistory] = useState([])
+  const [showQuizHistory, setShowQuizHistory] = useState(false)
+
+  // Performance
+  const [performance, setPerformance] = useState(null)
+  const [performanceLoading, setPerformanceLoading] = useState(false)
+  const [performanceError, setPerformanceError] = useState('')
 
   const medium = 'Tamil'
 
+  // Reset AI chat
+  const resetDoubtChat = () => {
+    setDoubtMessages([])
+    setDoubtConversationId(null)
+    setDoubtQuestion('')
+    setDoubtError('')
+    setDoubtLanguage('Tamil')
+  }
+
+  // Reset quiz
+  const resetQuiz = () => {
+    setQuiz(null)
+    setQuizQuestions([])
+    setQuizAnswers({})
+    setAttemptId(null)
+    setQuizResult(null)
+    setQuizError('')
+    setShowQuizHistory(false)
+  }
+
+  // Backend health
   useEffect(() => {
     API.get('/health')
       .then(() => setBackendStatus('Connected'))
-      .catch((err) => {
-        console.error('Backend health error:', err)
-        setBackendStatus('Connection failed')
-      })
+      .catch(() => setBackendStatus('Connection failed'))
   }, [])
 
+  // Check existing login
   useEffect(() => {
     const checkLogin = async () => {
       const token = localStorage.getItem('eduglow_token')
@@ -115,11 +221,15 @@ export default function App() {
 
       try {
         const response = await API.get('/auth/me')
+
+        // Begin role verification before showing the app
+        setAdminChecking(true)
         setCurrentUser(response.data)
       } catch (err) {
-        console.error('Login verification failed:', err)
+        console.error('Login verification:', err)
         localStorage.removeItem('eduglow_token')
         setCurrentUser(null)
+        setIsAdmin(false)
       } finally {
         setAuthChecking(false)
       }
@@ -128,10 +238,47 @@ export default function App() {
     checkLogin()
   }, [])
 
+  // Check whether logged-in user is an admin
   useEffect(() => {
     if (!currentUser) {
+      setIsAdmin(false)
+      setAdminChecking(false)
+      return
+    }
+
+    let cancelled = false
+
+    const checkAdmin = async () => {
+      setAdminChecking(true)
+
+      try {
+        await API.get('/admin/dashboard')
+
+        if (!cancelled) {
+          setIsAdmin(true)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setIsAdmin(false)
+        }
+      } finally {
+        if (!cancelled) {
+          setAdminChecking(false)
+        }
+      }
+    }
+
+    checkAdmin()
+
+    return () => {
+      cancelled = true
+    }
+  }, [currentUser])
+
+  // Load classes only for students
+  useEffect(() => {
+    if (!currentUser || adminChecking || isAdmin) {
       setClasses([])
-      setClassLoading(false)
       return
     }
 
@@ -141,11 +288,8 @@ export default function App() {
 
       try {
         const response = await API.get('/academic/classes')
-        console.log('CLASSES API RESPONSE:', response.data)
-
         setClasses(response.data.classes || [])
       } catch (err) {
-        console.error('Classes API error:', err)
         setError(
           err.response?.data?.detail ||
           'Unable to load classes.'
@@ -156,11 +300,11 @@ export default function App() {
     }
 
     loadClasses()
-  }, [currentUser])
+  }, [currentUser, adminChecking, isAdmin])
 
+  // Login
   const handleLogin = async (event) => {
     event.preventDefault()
-
     setLoginLoading(true)
     setLoginError('')
 
@@ -177,49 +321,53 @@ export default function App() {
 
       const profile = await API.get('/auth/me')
 
+      setIsAdmin(false)
+      setAdminChecking(true)
       setCurrentUser(profile.data)
       setLoginPassword('')
-      setSelectedClass(null)
-      setSelectedSubject(null)
-      setSelectedChapter(null)
     } catch (err) {
-      console.error('Login error:', err)
       localStorage.removeItem('eduglow_token')
+      setCurrentUser(null)
+      setIsAdmin(false)
+      setAdminChecking(false)
 
       setLoginError(
         err.response?.data?.detail ||
-        'Login failed. Please check your email and password.'
+        'Login failed. Check your details.'
       )
     } finally {
       setLoginLoading(false)
     }
   }
 
+  // Logout
   const handleLogout = () => {
     localStorage.removeItem('eduglow_token')
 
     setCurrentUser(null)
+    setIsAdmin(false)
+    setAdminChecking(false)
+
     setSelectedClass(null)
     setSelectedSubject(null)
     setSelectedChapter(null)
 
+    setClasses([])
     setSubjects([])
     setChapters([])
     setStudyMaterials([])
     setPdfMaterials([])
-    setExpandedNotes({})
-    setError('')
-    setPdfError('')
-    setLoginError('')
+    setPerformance(null)
+    setQuizHistory([])
+
+    resetDoubtChat()
+    resetQuiz()
   }
 
-  // Open selected class and load its subjects
+  // Open class
   const openClass = async (classItem) => {
-    console.log('CLASS CLICKED - openClass called:', classItem)
-
-    if (!classItem || !classItem.class_id) {
-      console.error('Invalid class data:', classItem)
-      setError('Invalid class selected. Please try again.')
+    if (!classItem?.class_id) {
+      setError('Invalid class selected.')
       return
     }
 
@@ -229,72 +377,60 @@ export default function App() {
 
     setSubjects([])
     setChapters([])
-    setStudyMaterials([])
-    setPdfMaterials([])
-    setExpandedNotes({})
     setError('')
+
+    resetDoubtChat()
+    resetQuiz()
+
     setSubjectLoading(true)
 
     try {
-      const url = `/academic/classes/${classItem.class_id}/subjects`
-
-      console.log('SUBJECTS API REQUEST:', url)
-      console.log('SELECTED MEDIUM:', medium)
-
-      const response = await API.get(url, {
-        params: { medium }
-      })
-
-      console.log('SUBJECTS API RESPONSE:', response.data)
+      const response = await API.get(
+        `/academic/classes/${classItem.class_id}/subjects`,
+        { params: { medium } }
+      )
 
       setSubjects(response.data.subjects || [])
     } catch (err) {
-      console.error('Subjects API error:', err)
-
       setError(
         err.response?.data?.detail ||
-        err.message ||
-        'Unable to load subjects. Please try again.'
+        'Unable to load subjects.'
       )
     } finally {
       setSubjectLoading(false)
     }
   }
 
+  // Open subject
   const openSubject = async (subject) => {
     setSelectedSubject(subject)
     setSelectedChapter(null)
-
     setChapters([])
-    setStudyMaterials([])
-    setPdfMaterials([])
-    setExpandedNotes({})
     setError('')
+
+    resetDoubtChat()
+    resetQuiz()
+
     setChapterLoading(true)
 
     try {
       const response = await API.get(
         `/academic/classes/${selectedClass.class_id}/subjects/${encodeURIComponent(subject.subject_name)}/chapters`,
-        {
-          params: { medium: subject.medium }
-        }
+        { params: { medium: subject.medium } }
       )
-
-      console.log('CHAPTERS API RESPONSE:', response.data)
 
       setChapters(response.data.chapters || [])
     } catch (err) {
-      console.error('Chapters API error:', err)
-
       setError(
         err.response?.data?.detail ||
-        'Unable to load chapters. Please try again.'
+        'Unable to load chapters.'
       )
     } finally {
       setChapterLoading(false)
     }
   }
-    // Open chapter and fetch notes + PDFs
+
+  // Open chapter and remove duplicate materials
   const openChapter = async (chapter) => {
     setSelectedChapter(chapter)
 
@@ -304,83 +440,116 @@ export default function App() {
     setError('')
     setPdfError('')
 
+    resetDoubtChat()
+    resetQuiz()
+
     setMaterialLoading(true)
     setPdfLoading(true)
 
-    const commonParams = {
+    const params = {
       class_id: selectedClass.class_id,
       subject_name: selectedSubject.subject_name,
       chapter_number: chapter.chapter_number,
       medium: selectedSubject.medium
     }
 
-    const [notesResult, pdfResult] = await Promise.allSettled([
-      API.get('/study-materials/', {
-        params: commonParams
-      }),
-      API.get('/pdf-materials/', {
-        params: commonParams
-      })
+    try {
+      const results = await Promise.allSettled([
+        API.get('/study-materials/', { params }),
+        API.get('/pdf-materials/', { params })
+      ])
+
+      if (results[0].status === 'fulfilled') {
+        const materials =
+          results[0].value.data.materials || []
+
+        setStudyMaterials(cleanStudyNotes(materials))
+      } else {
+        setError(
+          results[0].reason.response?.data?.detail ||
+          'Unable to load study notes.'
+        )
+      }
+
+      if (results[1].status === 'fulfilled') {
+        const materials =
+          results[1].value.data.materials || []
+
+        setPdfMaterials(cleanPdfMaterials(materials))
+      } else {
+        setPdfError(
+          results[1].reason.response?.data?.detail ||
+          'Unable to load PDF materials.'
+        )
+      }
+    } finally {
+      setMaterialLoading(false)
+      setPdfLoading(false)
+    }
+  }
+
+  // AI Doubt Assistant
+  const handleAskDoubt = async (event) => {
+    event.preventDefault()
+
+    if (!doubtQuestion.trim() || doubtLoading) return
+
+    if (!selectedChapter) {
+      setDoubtError('Please select a chapter first.')
+      return
+    }
+
+    const question = doubtQuestion.trim()
+
+    setDoubtLoading(true)
+    setDoubtError('')
+    setDoubtQuestion('')
+
+    setDoubtMessages(previous => [
+      ...previous,
+      { role: 'user', content: question }
     ])
 
-    if (notesResult.status === 'fulfilled') {
-      setStudyMaterials(
-        notesResult.value.data.materials || []
-      )
-    } else {
-      console.error('Study materials API error:', notesResult.reason)
+    try {
+      const response = await API.post('/doubts/ask', {
+        question,
+        class_id: selectedClass.class_id,
+        subject: selectedSubject.subject_name,
+        language: doubtLanguage,
+        chapter_number: selectedChapter.chapter_number,
+        conversation_id: doubtConversationId
+      })
 
-      setError(
-        notesResult.reason.response?.data?.detail ||
-        'Unable to load study notes.'
-      )
-    }
-
-    if (pdfResult.status === 'fulfilled') {
-      const pdfData = pdfResult.value.data
-
-      console.log('PDF API RESPONSE:', pdfData)
-
-      const receivedPDFs = Array.isArray(pdfData.materials)
-        ? pdfData.materials
-        : []
-
-      setPdfMaterials(receivedPDFs)
-
-      if (receivedPDFs.length === 0) {
-        setPdfError('No PDF files found for this chapter.')
+      if (response.data.conversation_id) {
+        setDoubtConversationId(response.data.conversation_id)
       }
-    } else {
-      console.error('PDF API ERROR:', pdfResult.reason)
 
-      setPdfMaterials([])
-
-      setPdfError(
-        pdfResult.reason.response?.data?.detail ||
-        pdfResult.reason.message ||
-        'Unable to load PDF materials.'
+      setDoubtMessages(previous => [
+        ...previous,
+        {
+          role: 'assistant',
+          content: response.data.answer
+        }
+      ])
+    } catch (err) {
+      setDoubtError(
+        err.response?.data?.detail ||
+        'Unable to get an answer.'
       )
+
+      setDoubtMessages(previous => previous.slice(0, -1))
+      setDoubtQuestion(question)
+    } finally {
+      setDoubtLoading(false)
     }
-
-    setMaterialLoading(false)
-    setPdfLoading(false)
   }
 
-  const toggleNote = (index) => {
-    setExpandedNotes((previous) => ({
-      ...previous,
-      [index]: !previous[index]
-    }))
-  }
-
-  // View PDF in a new browser tab
+  // View PDF
   const viewPDF = async (pdf) => {
     const pdfWindow = window.open('about:blank', '_blank')
 
     if (!pdfWindow) {
-      setPdfError(
-        'Please allow pop-ups in your browser to view the PDF.'
-      )
+      setPdfError('Please allow pop-ups in your browser.')
       return
     }
 
@@ -390,50 +559,25 @@ export default function App() {
     try {
       const response = await API.get(pdf.download_url, {
         responseType: 'blob',
-        headers: {
-          Accept: 'application/pdf'
-        }
+        headers: { Accept: 'application/pdf' }
       })
 
-      const contentType = response.headers['content-type'] || ''
+      const type = response.headers['content-type'] || ''
 
-      if (!contentType.toLowerCase().includes('application/pdf')) {
-        const responseText = await response.data.text().catch(() => '')
-
+      if (!type.toLowerCase().includes('application/pdf')) {
         throw new Error(
-          responseText || `Server returned ${contentType || 'an unknown file type'}.`
+          'The server did not return a PDF file.'
         )
       }
 
-      const pdfBlob = response.data instanceof Blob
-        ? response.data
-        : new Blob([response.data], {
-            type: 'application/pdf'
-          })
-
-      if (pdfBlob.size === 0) {
-        throw new Error('The PDF file is empty.')
-      }
-
-      const pdfUrl = URL.createObjectURL(pdfBlob)
-
-      pdfWindow.location.replace(pdfUrl)
-
-      // Keep URL alive while the browser PDF viewer is using it.
-      // Do not revoke immediately.
+      const url = URL.createObjectURL(response.data)
+      pdfWindow.location.replace(url)
     } catch (err) {
-      console.error('PDF view error:', {
-        message: err.message,
-        status: err.response?.status,
-        url: pdf.download_url,
-        response: err.response?.data
-      })
+      if (!pdfWindow.closed) pdfWindow.close()
 
-      if (!pdfWindow.closed) {
-        pdfWindow.close()
-      }
-
-      setPdfError(await getPdfErrorMessage(err))
+      setPdfError(
+        err.response?.data?.detail || err.message
+      )
     } finally {
       setPdfActionLoading('')
     }
@@ -447,66 +591,167 @@ export default function App() {
     try {
       const response = await API.get(pdf.download_url, {
         responseType: 'blob',
-        headers: {
-          Accept: 'application/pdf'
-        }
+        headers: { Accept: 'application/pdf' }
       })
 
-      const contentType = response.headers['content-type'] || ''
+      const type = response.headers['content-type'] || ''
 
-      if (!contentType.toLowerCase().includes('application/pdf')) {
-        const responseText = await response.data.text().catch(() => '')
-
+      if (!type.toLowerCase().includes('application/pdf')) {
         throw new Error(
-          responseText || `Server returned ${contentType || 'an unknown file type'}.`
+          'The server did not return a PDF file.'
         )
       }
 
-      const pdfBlob = response.data instanceof Blob
-        ? response.data
-        : new Blob([response.data], {
-            type: 'application/pdf'
-          })
-
-      if (pdfBlob.size === 0) {
-        throw new Error('The PDF file is empty.')
-      }
-
-      const pdfUrl = URL.createObjectURL(pdfBlob)
+      const url = URL.createObjectURL(response.data)
       const link = document.createElement('a')
 
-      link.href = pdfUrl
+      link.href = url
       link.download = pdf.filename || `${pdf.title}.pdf`
 
       document.body.appendChild(link)
       link.click()
       link.remove()
 
-      setTimeout(() => {
-        URL.revokeObjectURL(pdfUrl)
-      }, 60000)
-
+      setTimeout(() => URL.revokeObjectURL(url), 60000)
     } catch (err) {
-      console.error('PDF download error:', {
-        message: err.message,
-        status: err.response?.status,
-        url: pdf.download_url,
-        response: err.response?.data
-      })
-
-      setPdfError(await getPdfErrorMessage(err))
+      setPdfError(
+        err.response?.data?.detail || err.message
+      )
     } finally {
       setPdfActionLoading('')
     }
   }
 
+  // Start quiz
+  const startQuiz = async () => {
+    setQuizLoading(true)
+    setQuizError('')
+    setQuizResult(null)
+    setQuizAnswers({})
+    setShowQuizHistory(false)
+
+    try {
+      const response = await API.post(
+        `/quiz-attempts/${QUIZ_ID}/start`
+      )
+
+      setAttemptId(response.data.attempt_id)
+      setQuiz(response.data.quiz)
+      setQuizQuestions(response.data.questions || [])
+    } catch (err) {
+      setQuizError(
+        err.response?.data?.detail ||
+        'Unable to start quiz.'
+      )
+    } finally {
+      setQuizLoading(false)
+    }
+  }
+
+  // Select quiz answer
+  const selectQuizAnswer = (questionId, answer) => {
+    setQuizAnswers(previous => ({
+      ...previous,
+      [questionId]: answer
+    }))
+  }
+
+  // Submit quiz
+  const submitQuiz = async () => {
+    if (!attemptId || quizSubmitting) return
+
+    const answers = quizQuestions.map(question => ({
+      question_id: question.question_id,
+      selected_answer:
+        quizAnswers[question.question_id] || ''
+    }))
+
+    if (answers.some(answer => !answer.selected_answer)) {
+      setQuizError(
+        'Please answer all questions before submitting.'
+      )
+      return
+    }
+
+    setQuizSubmitting(true)
+    setQuizError('')
+
+    try {
+      const response = await API.post(
+        `/quiz-attempts/${attemptId}/submit`,
+        { answers }
+      )
+
+      setQuizResult(response.data.result || response.data)
+    } catch (err) {
+      setQuizError(
+        err.response?.data?.detail ||
+        'Unable to submit quiz.'
+      )
+    } finally {
+      setQuizSubmitting(false)
+    }
+  }
+
+  // Load completed quiz history only
+  const loadQuizHistory = async () => {
+    setQuizLoading(true)
+    setQuizError('')
+
+    try {
+      const response = await API.get('/quiz-attempts/history')
+      const history = response.data.history || []
+
+      setQuizHistory(cleanQuizHistory(history))
+      setShowQuizHistory(true)
+    } catch (err) {
+      setQuizError(
+        err.response?.data?.detail ||
+        'Unable to load quiz history.'
+      )
+    } finally {
+      setQuizLoading(false)
+    }
+  }
+
+  // Performance dashboard
+  const loadPerformance = async () => {
+    setPerformanceLoading(true)
+    setPerformanceError('')
+
+    try {
+      const response = await API.get('/performance/dashboard')
+      setPerformance(response.data)
+    } catch (err) {
+      setPerformanceError(
+        err.response?.data?.detail ||
+        'Unable to load performance dashboard.'
+      )
+    } finally {
+      setPerformanceLoading(false)
+    }
+  }
+
+  // Expand or collapse notes
+  const toggleNote = (index) => {
+    setExpandedNotes(previous => ({
+      ...previous,
+      [index]: !previous[index]
+    }))
+  }
+
+  // Back navigation
   const goBack = () => {
+    if (quiz || quizResult || showQuizHistory) {
+      resetQuiz()
+      return
+    }
+
     if (selectedChapter) {
       setSelectedChapter(null)
       setStudyMaterials([])
       setPdfMaterials([])
-      setExpandedNotes({})
-      setPdfError('')
+      resetDoubtChat()
     } else if (selectedSubject) {
       setSelectedSubject(null)
       setChapters([])
@@ -518,173 +763,75 @@ export default function App() {
     setError('')
   }
 
+  // Loading screen
   if (authChecking) {
     return (
       <main className="page-shell">
-        <div style={{
-          minHeight: '70vh',
-          display: 'grid',
-          placeItems: 'center',
-          color: '#172554'
-        }}>
+        <p style={{ textAlign: 'center', padding: 80 }}>
           Checking your login...
-        </div>
+        </p>
       </main>
     )
   }
 
+  // Login screen
   if (!currentUser) {
     return (
       <main className="page-shell">
         <nav className="navbar">
-          <a className="brand" href="/" aria-label="EduGlow home">
+          <a className="brand" href="/">
             <span className="brand-mark">
               <Sparkles size={19} />
             </span>
             <span>Edu<span>Glow</span></span>
           </a>
 
-          <span style={{ color: '#64748b', fontSize: '14px' }}>
-            Student Learning Platform
-          </span>
+          <span>Student Learning Platform</span>
         </nav>
 
         <section style={{
           minHeight: '75vh',
           display: 'grid',
           placeItems: 'center',
-          padding: '30px 18px'
+          padding: 20
         }}>
-          <form
-            onSubmit={handleLogin}
-            style={{
-              width: '100%',
-              maxWidth: '430px',
-              padding: '35px',
-              borderRadius: '22px',
-              background: 'white',
-              border: '1px solid #e2e8f0',
-              boxShadow: '0 12px 35px rgba(23,37,84,0.08)'
-            }}
-          >
-            <div style={{
-              width: '58px',
-              height: '58px',
-              borderRadius: '16px',
-              background: '#EDE9FE',
-              color: '#6D28D9',
-              display: 'grid',
-              placeItems: 'center',
-              marginBottom: '22px'
-            }}>
-              <LogIn size={27} />
-            </div>
-
+          <form onSubmit={handleLogin} style={{
+            width: '100%',
+            maxWidth: 430,
+            padding: 35,
+            borderRadius: 22,
+            background: 'white',
+            border: '1px solid #e2e8f0',
+            boxShadow: '0 12px 35px rgba(23,37,84,0.08)'
+          }}>
             <div className="eyebrow">WELCOME BACK</div>
+            <h2>Login to EduGlow</h2>
+            <p>Sign in to continue your learning journey.</p>
 
-            <h2 style={{
-              color: '#172554',
-              margin: '10px 0'
-            }}>
-              Login to EduGlow
-            </h2>
+            <label>Email address</label>
+            <input
+              type="email"
+              required
+              value={loginEmail}
+              onChange={e => setLoginEmail(e.target.value)}
+              placeholder="Enter your email"
+              autoComplete="email"
+              style={inputStyle}
+            />
 
-            <p style={{
-              color: '#64748b',
-              marginBottom: '28px',
-              lineHeight: 1.6
-            }}>
-              Sign in to continue your learning journey.
-            </p>
-
-            <label style={{
-              display: 'block',
-              color: '#334155',
-              fontWeight: 600,
-              marginBottom: '8px'
-            }}>
-              Email address
-            </label>
-
-            <div style={{ position: 'relative', marginBottom: '20px' }}>
-              <Mail
-                size={18}
-                style={{
-                  position: 'absolute',
-                  left: '13px',
-                  top: '14px',
-                  color: '#94a3b8'
-                }}
-              />
-
-              <input
-                type="email"
-                required
-                value={loginEmail}
-                onChange={(event) => setLoginEmail(event.target.value)}
-                placeholder="Enter your email"
-                autoComplete="email"
-                style={{
-                  width: '100%',
-                  boxSizing: 'border-box',
-                  padding: '13px 14px 13px 42px',
-                  border: '1px solid #cbd5e1',
-                  borderRadius: '10px',
-                  fontSize: '15px',
-                  outlineColor: '#6D28D9'
-                }}
-              />
-            </div>
-
-            <label style={{
-              display: 'block',
-              color: '#334155',
-              fontWeight: 600,
-              marginBottom: '8px'
-            }}>
-              Password
-            </label>
-
-            <div style={{ position: 'relative', marginBottom: '20px' }}>
-              <Lock
-                size={18}
-                style={{
-                  position: 'absolute',
-                  left: '13px',
-                  top: '14px',
-                  color: '#94a3b8'
-                }}
-              />
-
-              <input
-                type="password"
-                required
-                value={loginPassword}
-                onChange={(event) => setLoginPassword(event.target.value)}
-                placeholder="Enter your password"
-                autoComplete="current-password"
-                style={{
-                  width: '100%',
-                  boxSizing: 'border-box',
-                  padding: '13px 14px 13px 42px',
-                  border: '1px solid #cbd5e1',
-                  borderRadius: '10px',
-                  fontSize: '15px',
-                  outlineColor: '#6D28D9'
-                }}
-              />
-            </div>
+            <label>Password</label>
+            <input
+              type="password"
+              required
+              value={loginPassword}
+              onChange={e => setLoginPassword(e.target.value)}
+              placeholder="Enter your password"
+              autoComplete="current-password"
+              style={inputStyle}
+            />
 
             {loginError && (
-              <p style={{
-                color: '#dc2626',
-                background: '#fef2f2',
-                padding: '12px',
-                borderRadius: '9px',
-                fontSize: '14px'
-              }}>
-                {loginError}
-              </p>
+              <p style={errorStyle}>{loginError}</p>
             )}
 
             <button
@@ -693,37 +840,41 @@ export default function App() {
               className="button button-primary"
               style={{
                 width: '100%',
-                justifyContent: 'center',
-                marginTop: '8px',
-                opacity: loginLoading ? 0.7 : 1,
-                cursor: loginLoading ? 'wait' : 'pointer'
+                justifyContent: 'center'
               }}
             >
+              <LogIn size={17} />
               {loginLoading ? 'Signing in...' : 'Login to EduGlow'}
-              {!loginLoading && <ChevronRight size={18} />}
             </button>
-
-            <p style={{
-              textAlign: 'center',
-              color: '#64748b',
-              fontSize: '13px',
-              marginTop: '22px'
-            }}>
-              Use your registered EduGlow student account.
-            </p>
           </form>
         </section>
 
-        <footer>
-          <span>EduGlow · Learning, made brighter.</span>
-        </footer>
+        <footer>EduGlow · Learning, made brighter.</footer>
       </main>
     )
   }
+
+  // Wait until admin access verification completes
+  if (adminChecking) {
     return (
+      <main className="page-shell">
+        <p style={{ textAlign: 'center', padding: 80 }}>
+          Checking your account access...
+        </p>
+      </main>
+    )
+  }
+
+  // Admin dashboard
+  if (isAdmin) {
+    return <AdminPanel onLogout={handleLogout} />
+  }
+
+  // Student dashboard
+  return (
     <main className="page-shell">
       <nav className="navbar">
-        <a className="brand" href="/" aria-label="EduGlow home">
+        <a className="brand" href="/">
           <span className="brand-mark">
             <Sparkles size={19} />
           </span>
@@ -738,42 +889,31 @@ export default function App() {
         <div style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '12px'
+          gap: 12
         }}>
-          <span style={{
-            color: '#64748b',
-            fontSize: '13px'
-          }}>
-            {currentUser.name}
-          </span>
+          <span>{currentUser.name}</span>
 
           <button
             type="button"
-            onClick={handleLogout}
             className="button button-secondary"
-            style={{ cursor: 'pointer' }}
+            onClick={handleLogout}
           >
-            <LogOut size={16} />
-            Logout
+            <LogOut size={16} /> Logout
           </button>
         </div>
       </nav>
 
-      <div style={{
-        textAlign: 'center',
-        padding: '10px',
-        fontSize: '14px'
-      }}>
+      <div style={{ textAlign: 'center', padding: 10 }}>
         Backend Status: <strong>{backendStatus}</strong>
       </div>
 
+      {/* HOME */}
       {!selectedClass ? (
         <>
           <section className="hero">
             <div className="hero-copy">
               <div className="eyebrow">
-                <span className="eyebrow-dot" />
-                A brighter way to learn
+                A BRIGHTER WAY TO LEARN
               </div>
 
               <h1>
@@ -781,72 +921,44 @@ export default function App() {
               </h1>
 
               <p>
-                One welcoming place for Tamil Nadu State Board learning,
-                chapter notes, practice and multilingual doubt support.
+                Tamil Nadu State Board learning, chapter notes,
+                practice and multilingual doubt support.
               </p>
 
               <div className="hero-actions">
-                <a className="button button-primary" href="#classes">
-                  Explore classes <span>→</span>
+                <a
+                  className="button button-primary"
+                  href="#classes"
+                >
+                  Explore classes →
                 </a>
 
-                <a className="button button-secondary" href="#features">
+                <a
+                  className="button button-secondary"
+                  href="#features"
+                >
                   Discover EduGlow
                 </a>
               </div>
 
               <div className="hero-note">
-                <span className="note-check">✓</span>
-                Designed for Classes 1–12
+                ✓ Designed for Classes 1–12
               </div>
             </div>
 
-            <div className="hero-art" aria-label="Learning illustration">
-              <div className="orb orb-one" />
-              <div className="orb orb-two" />
-
+            <div className="hero-art">
               <div className="study-card">
                 <div className="study-card-top">
-                  <span className="mini-icon">
-                    <BookOpen size={18} />
+                  <BookOpen size={20} />
+                  <span className="card-label">
+                    YOUR STUDY SPACE
                   </span>
-                  <span className="card-label">YOUR STUDY SPACE</span>
-                  <span className="sparkle">✦</span>
                 </div>
 
-                <div className="study-title">
-                  Learn at your pace.
-                </div>
+                <h2>Learn at your pace.</h2>
+                <p>Small steps. Big progress.</p>
 
-                <div className="study-subtitle">
-                  Small steps. Big progress.
-                </div>
-
-                <div className="progress-label">
-                  <span>Learning journey</span>
-                  <strong>Getting started</strong>
-                </div>
-
-                <div className="progress-track">
-                  <span />
-                </div>
-
-                <div className="study-bottom">
-                  <span className="avatar-stack">
-                    <i>அ</i>
-                    <i>✦</i>
-                    <i>∑</i>
-                  </span>
-                  <span>Curiosity looks good on you.</span>
-                </div>
-              </div>
-
-              <div className="floating-chip chip-top">
-                ✦ Learn something new
-              </div>
-
-              <div className="floating-chip chip-bottom">
-                தமிழ் · English · Tanglish
+                <strong>தமிழ் · English · Tanglish</strong>
               </div>
             </div>
           </section>
@@ -858,26 +970,21 @@ export default function App() {
                 <h2>Every class has a place here.</h2>
               </div>
 
-              <p>
-                Choose your class to begin exploring your learning space.
-              </p>
+              <p>Choose your class to begin learning.</p>
             </div>
 
             {classLoading ? (
-              <p className="scaffold-note">Loading classes...</p>
+              <p>Loading classes...</p>
             ) : error ? (
-              <p className="scaffold-note">{error}</p>
+              <p style={errorStyle}>{error}</p>
             ) : (
               <div className="class-grid">
-                {classes.map((item) => (
+                {classes.map(item => (
                   <button
                     className={`class-tile tone-${((item.class_id - 1) % 4) + 1}`}
                     key={item.class_id}
                     type="button"
-                    onClick={() => {
-                      console.log('CLASS TILE BUTTON CLICKED:', item)
-                      openClass(item)
-                    }}
+                    onClick={() => openClass(item)}
                   >
                     <span className="class-number">
                       {String(item.class_id).padStart(2, '0')}
@@ -897,13 +1004,39 @@ export default function App() {
 
             <div className="feature-grid">
               {features.map(({ icon: Icon, title, text }) => (
-                <article className="feature-card" key={title}>
+                <button
+                  type="button"
+                  className="feature-card"
+                  key={title}
+                  onClick={() => {
+                    document.getElementById('classes')?.scrollIntoView({
+                      behavior: 'smooth'
+                    })
+                  }}
+                  style={{
+                    border: '1px solid #e2e8f0',
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    color: 'inherit',
+                    background: 'white',
+                    width: '100%'
+                  }}
+                >
                   <div className="feature-icon">
                     <Icon size={22} />
                   </div>
+
                   <h3>{title}</h3>
                   <p>{text}</p>
-                </article>
+
+                  <span style={{
+                    color: '#6D28D9',
+                    fontWeight: 600
+                  }}>
+                    Explore now →
+                  </span>
+                </button>
               ))}
             </div>
           </section>
@@ -917,15 +1050,12 @@ export default function App() {
             className="button button-secondary"
             type="button"
             onClick={goBack}
-            style={{
-              marginBottom: '28px',
-              cursor: 'pointer'
-            }}
+            style={{ marginBottom: 25 }}
           >
-            <ArrowLeft size={17} />
-            Back
+            <ArrowLeft size={17} /> Back
           </button>
 
+          {/* SUBJECTS */}
           {!selectedSubject ? (
             <>
               <div className="eyebrow">YOUR LEARNING SPACE</div>
@@ -934,33 +1064,22 @@ export default function App() {
                 {selectedClass.class_name} – Select Your Subject
               </h2>
 
-              <p style={{ color: '#64748b', marginBottom: '28px' }}>
-                Choose a subject to continue learning.
-              </p>
-
               {subjectLoading ? (
-                <p className="scaffold-note">Loading subjects...</p>
+                <p>Loading subjects...</p>
               ) : error ? (
-                <p className="scaffold-note">{error}</p>
-              ) : subjects.length > 0 ? (
+                <p style={errorStyle}>{error}</p>
+              ) : (
                 <div className="feature-grid">
                   {subjects.map((subject, index) => {
-                    const Icon = subjectIcons[index % subjectIcons.length]
+                    const Icon =
+                      subjectIcons[index % subjectIcons.length]
 
                     return (
                       <button
-                        className="feature-card"
-                        key={`${subject.subject_name}-${subject.medium}`}
+                        key={subject.subject_name}
                         type="button"
+                        className="feature-card"
                         onClick={() => openSubject(subject)}
-                        style={{
-                          border: '1px solid #e2e8f0',
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                          fontFamily: 'inherit',
-                          color: 'inherit',
-                          background: 'white'
-                        }}
                       >
                         <div className="feature-icon">
                           <Icon size={22} />
@@ -968,323 +1087,584 @@ export default function App() {
 
                         <h3>{subject.subject_name}</h3>
                         <p>{subject.medium} Medium</p>
-                        <ChevronRight size={18} />
+                        <ChevronRight />
                       </button>
                     )
                   })}
                 </div>
-              ) : (
-                <p className="scaffold-note">
-                  No subjects available for this class yet.
-                </p>
               )}
             </>
           ) : !selectedChapter ? (
             <>
-              <div className="eyebrow">CHAPTER-WISE LEARNING</div>
+              <div className="eyebrow">
+                CHAPTER-WISE LEARNING
+              </div>
 
               <h2>
                 {selectedClass.class_name} – {selectedSubject.subject_name}
               </h2>
 
-              <p style={{ color: '#64748b', marginBottom: '28px' }}>
-                {selectedSubject.medium} Medium · Select a chapter to begin.
+              <p>
+                {selectedSubject.medium} Medium · Select a chapter.
               </p>
 
               {chapterLoading ? (
-                <p className="scaffold-note">Loading chapters...</p>
+                <p>Loading chapters...</p>
               ) : error ? (
-                <p className="scaffold-note">{error}</p>
-              ) : chapters.length > 0 ? (
-                <div style={{ display: 'grid', gap: '14px' }}>
-                  {chapters.map((chapter) => (
+                <p style={errorStyle}>{error}</p>
+              ) : (
+                <div style={{
+                  display: 'grid',
+                  gap: 14
+                }}>
+                  {chapters.map(chapter => (
                     <button
-                      key={`${chapter.chapter_number}-${chapter.chapter_title}`}
+                      key={chapter.chapter_number}
                       type="button"
                       onClick={() => openChapter(chapter)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '16px',
-                        width: '100%',
-                        padding: '20px',
-                        border: '1px solid #e2e8f0',
-                        borderRadius: '14px',
-                        background: 'white',
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                        fontFamily: 'inherit'
-                      }}
+                      style={chapterButtonStyle}
                     >
-                      <span style={{
-                        background: '#EDE9FE',
-                        color: '#6D28D9',
-                        borderRadius: '12px',
-                        padding: '12px',
-                        fontWeight: 700
-                      }}>
+                      <strong>
                         {String(chapter.chapter_number).padStart(2, '0')}
-                      </span>
+                      </strong>
 
                       <span style={{ flex: 1 }}>
-                        <strong style={{
-                          display: 'block',
-                          color: '#172554'
-                        }}>
-                          {chapter.chapter_title}
-                        </strong>
+                        <b>{chapter.chapter_title}</b>
 
-                        <small style={{ color: '#64748b' }}>
+                        <small style={{ display: 'block' }}>
                           Chapter {chapter.chapter_number}
                         </small>
                       </span>
 
-                      <ChevronRight size={20} />
+                      <ChevronRight />
                     </button>
                   ))}
                 </div>
-              ) : (
-                <p className="scaffold-note">
-                  No chapters available for this subject yet.
-                </p>
               )}
             </>
           ) : (
-            <div>
+            <>
               <div className="eyebrow">YOUR STUDY SPACE</div>
 
               <h2>{selectedChapter.chapter_title}</h2>
 
-              <p style={{ color: '#64748b', marginBottom: '8px' }}>
-                {selectedClass.class_name} · {selectedSubject.subject_name} · {selectedSubject.medium} Medium
+              <p>
+                {selectedClass.class_name} · {selectedSubject.subject_name}
+                {' · '}Chapter {selectedChapter.chapter_number}
               </p>
 
-              <p style={{ color: '#64748b', marginBottom: '28px' }}>
-                Chapter {selectedChapter.chapter_number}
-              </p>
+              {/* QUICK ACTIONS */}
+              <div
+                className="feature-grid"
+                style={{ margin: '25px 0' }}
+              >
+                <button
+                  type="button"
+                  className="feature-card"
+                  onClick={startQuiz}
+                  disabled={quizLoading}
+                >
+                  <div className="feature-icon">
+                    <ClipboardList />
+                  </div>
 
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                padding: '18px',
-                borderRadius: '14px',
-                background: '#EDE9FE',
-                marginBottom: '24px'
-              }}>
-                <BookMarked size={25} color="#6D28D9" />
+                  <h3>Practice Quiz</h3>
+                  <p>Start Class 10 Mathematics Test 1.</p>
 
-                <div>
-                  <strong style={{ color: '#172554' }}>
-                    Chapter Study Materials
-                  </strong>
+                  {quizLoading ? 'Starting...' : 'Start Quiz →'}
+                </button>
 
-                  <p style={{
-                    margin: '4px 0 0',
-                    color: '#64748b',
-                    fontSize: '14px'
-                  }}>
-                    Read your notes and access available textbook PDFs.
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  className="feature-card"
+                  onClick={loadPerformance}
+                  disabled={performanceLoading}
+                >
+                  <div className="feature-icon">
+                    <BarChart3 />
+                  </div>
+
+                  <h3>My Performance</h3>
+                  <p>View scores and learning progress.</p>
+
+                  {performanceLoading
+                    ? 'Loading...'
+                    : 'View Dashboard →'}
+                </button>
+
+                <button
+                  type="button"
+                  className="feature-card"
+                  onClick={loadQuizHistory}
+                  disabled={quizLoading}
+                >
+                  <div className="feature-icon">
+                    <History />
+                  </div>
+
+                  <h3>Quiz History</h3>
+                  <p>Review your previous attempts.</p>
+                  View History →
+                </button>
               </div>
 
-              {/* Study Notes */}
-              <h3 style={{ color: '#172554', marginBottom: '16px' }}>
-                <FileText
-                  size={20}
-                  style={{ verticalAlign: 'middle', marginRight: '8px' }}
-                />
-                Study Notes
+              {quizError && (
+                <p style={errorStyle}>{quizError}</p>
+              )}
+
+              {/* QUIZ */}
+              {quiz && !quizResult && (
+                <section style={panelStyle}>
+                  <h3>
+                    <ClipboardList size={22} /> {quiz.title}
+                  </h3>
+
+                  <p>
+                    Duration: {quiz.duration_minutes} minutes ·
+                    Questions: {quiz.total_questions}
+                  </p>
+
+                  {quizQuestions.map((question, index) => (
+                    <div
+                      key={question.question_id}
+                      style={{
+                        padding: 18,
+                        marginTop: 18,
+                        border: '1px solid #e2e8f0',
+                        borderRadius: 12
+                      }}
+                    >
+                      <strong>
+                        {index + 1}. {question.question}
+                      </strong>
+
+                      <div style={{
+                        display: 'grid',
+                        gap: 10,
+                        marginTop: 14
+                      }}>
+                        {(question.options || []).map((option, optionIndex) => (
+                          <label
+                            key={optionIndex}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: 12,
+                              borderRadius: 9,
+                              background:
+                                quizAnswers[question.question_id] === option
+                                  ? '#EDE9FE'
+                                  : '#F8FAFC',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            <input
+                              type="radio"
+                              name={question.question_id}
+                              checked={
+                                quizAnswers[question.question_id] === option
+                              }
+                              onChange={() => selectQuizAnswer(
+                                question.question_id,
+                                option
+                              )}
+                            />
+
+                            {option}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    onClick={submitQuiz}
+                    disabled={quizSubmitting}
+                    style={{ marginTop: 20 }}
+                  >
+                    {quizSubmitting
+                      ? 'Submitting...'
+                      : 'Submit Quiz'}
+                  </button>
+                </section>
+              )}
+
+              {/* QUIZ RESULT */}
+              {quizResult && (
+                <section style={panelStyle}>
+                  <h3>
+                    <Trophy color="#6D28D9" /> Quiz Result
+                  </h3>
+
+                  <h2 style={{ color: '#6D28D9' }}>
+                    {quizResult.percentage}%
+                  </h2>
+
+                  <p>
+                    Score: {quizResult.score} / {quizResult.total_questions}
+                  </p>
+
+                  {(quizResult.answers || []).map((answer, index) => (
+                    <div
+                      key={answer.question_id || index}
+                      style={{
+                        padding: 15,
+                        marginTop: 12,
+                        border: '1px solid #e2e8f0',
+                        borderRadius: 10
+                      }}
+                    >
+                      <strong>
+                        {answer.is_correct
+                          ? <CheckCircle color="green" size={17} />
+                          : <XCircle color="red" size={17} />}
+                        {' '}{answer.question}
+                      </strong>
+
+                      <p>Your answer: {answer.selected_answer}</p>
+                      <p>Correct answer: {answer.correct_answer}</p>
+                      <p>{answer.explanation}</p>
+                    </div>
+                  ))}
+
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    onClick={resetQuiz}
+                  >
+                    Continue Learning
+                  </button>
+                </section>
+              )}
+
+              {/* QUIZ HISTORY */}
+              {showQuizHistory && (
+                <section style={panelStyle}>
+                  <h3>
+                    <History /> Quiz History
+                  </h3>
+
+                  {quizHistory.length === 0 ? (
+                    <p>No completed quiz attempts found.</p>
+                  ) : (
+                    quizHistory.map((item, index) => (
+                      <div
+                        key={
+                          item.attempt_id ||
+                          item._id ||
+                          item.id ||
+                          index
+                        }
+                        style={{
+                          padding: 14,
+                          borderBottom: '1px solid #e2e8f0'
+                        }}
+                      >
+                        <strong>{item.subject}</strong>
+
+                        <p>
+                          Score: {item.score}/{item.total_questions}
+                          {' · '} {item.percentage}%
+                        </p>
+
+                        <small>Status: {item.status}</small>
+                      </div>
+                    ))
+                  )}
+                </section>
+              )}
+
+              {/* PERFORMANCE DASHBOARD */}
+              {performanceError && (
+                <p style={errorStyle}>{performanceError}</p>
+              )}
+
+              {performance && (
+                <section style={panelStyle}>
+                  <h3>
+                    <BarChart3 /> My Performance Dashboard
+                  </h3>
+
+                  <p>
+                    Student: {performance.student?.name}
+                  </p>
+
+                  <div className="feature-grid">
+                    <div className="feature-card">
+                      <h3>Total Quizzes</h3>
+
+                      <h2>
+                        {performance.overall_performance?.total_quizzes ?? 0}
+                      </h2>
+                    </div>
+
+                    <div className="feature-card">
+                      <h3>Average Score</h3>
+
+                      <h2>
+                        {performance.overall_performance?.average_percentage ?? 0}%
+                      </h2>
+                    </div>
+
+                    <div className="feature-card">
+                      <h3>Highest Score</h3>
+
+                      <h2>
+                        {performance.overall_performance?.highest_percentage ?? 0}%
+                      </h2>
+                    </div>
+                  </div>
+
+                  <h3>Subject-wise Performance</h3>
+
+                  {(performance.subject_wise_performance || []).map(
+                    (item, index) => (
+                      <div
+                        key={item.subject || index}
+                        style={{
+                          padding: 14,
+                          marginTop: 10,
+                          background: '#F8FAFC',
+                          borderRadius: 10
+                        }}
+                      >
+                        <strong>{item.subject}</strong>
+
+                        <p>
+                          Average: {item.average_percentage ?? 0}%
+                        </p>
+                      </div>
+                    )
+                  )}
+
+                  <h3 style={{ marginTop: 25 }}>
+                    Recent Attempts
+                  </h3>
+
+                  {(performance.recent_attempts || []).map(
+                    (item, index) => (
+                      <div
+                        key={item.attempt_id || index}
+                        style={{
+                          padding: 12,
+                          borderBottom: '1px solid #e2e8f0'
+                        }}
+                      >
+                        {item.subject}: {item.score}/{item.total_questions}
+                        {' · '}{item.percentage}%
+                      </div>
+                    )
+                  )}
+                </section>
+              )}
+
+              {/* AI DOUBT ASSISTANT */}
+              <section style={panelStyle}>
+                <div style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 12
+                }}>
+                  <h3>
+                    <BrainCircuit color="#6D28D9" />
+                    {' '}EduGlow AI Doubt Assistant
+                  </h3>
+
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={resetDoubtChat}
+                    disabled={doubtLoading}
+                  >
+                    <RefreshCw size={15} /> New Chat
+                  </button>
+                </div>
+
+                <label>Answer Language</label>
+
+                <select
+                  value={doubtLanguage}
+                  onChange={e => setDoubtLanguage(e.target.value)}
+                  disabled={doubtLoading}
+                  style={inputStyle}
+                >
+                  <option value="Tamil">தமிழ் (Tamil)</option>
+                  <option value="English">English</option>
+                  <option value="Tanglish">Tanglish</option>
+                </select>
+
+                <div style={{
+                  marginTop: 18,
+                  padding: 15,
+                  minHeight: 120,
+                  maxHeight: 400,
+                  overflowY: 'auto',
+                  background: '#F8FAFC',
+                  borderRadius: 12
+                }}>
+                  {doubtMessages.length === 0 && (
+                    <p style={{
+                      textAlign: 'center',
+                      color: '#64748b'
+                    }}>
+                      <MessageCircle size={30} />
+                      <br />
+                      Have a question? Ask EduGlow AI!
+                    </p>
+                  )}
+
+                  {doubtMessages.map((message, index) => (
+                    <div
+                      key={index}
+                      style={{
+                        padding: 12,
+                        marginBottom: 10,
+                        borderRadius: 10,
+                        background:
+                          message.role === 'user'
+                            ? '#EDE9FE'
+                            : 'white',
+                        border: '1px solid #e2e8f0',
+                        whiteSpace: 'pre-wrap',
+                        lineHeight: 1.8
+                      }}
+                    >
+                      <strong>
+                        {message.role === 'user'
+                          ? 'You'
+                          : 'EduGlow AI'}
+                      </strong>
+
+                      <p>{message.content}</p>
+                    </div>
+                  ))}
+
+                  {doubtLoading && (
+                    <p>EduGlow AI is thinking...</p>
+                  )}
+                </div>
+
+                {doubtError && (
+                  <p style={errorStyle}>{doubtError}</p>
+                )}
+
+                <form
+                  onSubmit={handleAskDoubt}
+                  style={{ marginTop: 15 }}
+                >
+                  <textarea
+                    value={doubtQuestion}
+                    onChange={e => setDoubtQuestion(e.target.value)}
+                    placeholder="உங்கள் சந்தேகத்தை இங்கே கேளுங்கள்..."
+                    rows={3}
+                    minLength={2}
+                    maxLength={2000}
+                    required
+                    disabled={doubtLoading}
+                    style={inputStyle}
+                  />
+
+                  <button
+                    type="submit"
+                    className="button button-primary"
+                    disabled={
+                      doubtLoading ||
+                      doubtQuestion.trim().length < 2
+                    }
+                  >
+                    <Send size={17} />
+
+                    {doubtLoading
+                      ? 'Getting answer...'
+                      : 'Ask EduGlow AI'}
+                  </button>
+                </form>
+              </section>
+
+              {/* STUDY NOTES */}
+              <h3>
+                <FileText size={20} /> Study Notes
               </h3>
 
               {materialLoading ? (
-                <p className="scaffold-note">
-                  Loading study materials...
-                </p>
+                <p>Loading study materials...</p>
+              ) : studyMaterials.length > 0 ? (
+                <div style={{
+                  display: 'grid',
+                  gap: 15
+                }}>
+                  {studyMaterials.map((material, index) => (
+                    <article
+                      key={material.material_id || index}
+                      style={panelStyle}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleNote(index)}
+                        style={plainButtonStyle}
+                      >
+                        <FileText color="#6D28D9" />
+
+                        <strong>{material.title}</strong>
+
+                        <span>
+                          {expandedNotes[index]
+                            ? 'Show less ↑'
+                            : 'Read notes ↓'}
+                        </span>
+                      </button>
+
+                      {expandedNotes[index] && (
+                        <div style={{
+                          marginTop: 18,
+                          whiteSpace: 'pre-wrap',
+                          lineHeight: 1.9
+                        }}>
+                          {material.content}
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
               ) : (
-                <>
-                  {error && (
-                    <p className="scaffold-note">{error}</p>
-                  )}
-
-                  {studyMaterials.length > 0 ? (
-                    <div style={{
-                      display: 'grid',
-                      gap: '18px',
-                      marginBottom: '32px'
-                    }}>
-                      {studyMaterials.map((material, index) => {
-                        const isExpanded = !!expandedNotes[index]
-
-                        return (
-                          <article
-                            key={material.material_id || `${material.title}-${index}`}
-                            style={{
-                              padding: '22px',
-                              border: '1px solid #e2e8f0',
-                              borderRadius: '16px',
-                              background: 'white',
-                              boxShadow: '0 4px 16px rgba(23,37,84,0.04)'
-                            }}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => toggleNote(index)}
-                              aria-expanded={isExpanded}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '12px',
-                                width: '100%',
-                                border: 'none',
-                                background: 'transparent',
-                                cursor: 'pointer',
-                                textAlign: 'left',
-                                fontFamily: 'inherit',
-                                padding: 0
-                              }}
-                            >
-                              <FileText size={23} color="#6D28D9" />
-
-                              <strong style={{
-                                flex: 1,
-                                color: '#172554',
-                                fontSize: '17px'
-                              }}>
-                                {material.title}
-                              </strong>
-
-                              <span style={{
-                                color: '#6D28D9',
-                                fontWeight: 600,
-                                fontSize: '14px',
-                                whiteSpace: 'nowrap'
-                              }}>
-                                {isExpanded ? 'Show less ↑' : 'Read notes ↓'}
-                              </span>
-                            </button>
-
-                            {isExpanded && (
-                              <div style={{
-                                marginTop: '20px',
-                                color: '#475569',
-                                lineHeight: 1.9,
-                                whiteSpace: 'pre-wrap',
-                                overflowWrap: 'anywhere',
-                                borderTop: '1px solid #e2e8f0',
-                                paddingTop: '18px'
-                              }}>
-                                {material.content}
-                              </div>
-                            )}
-                          </article>
-                        )
-                      })}
-                    </div>
-                  ) : (
-                    <p className="scaffold-note" style={{ marginBottom: '32px' }}>
-                      No study notes available for this chapter yet.
-                    </p>
-                  )}
-                </>
+                <p>
+                  No study notes available for this chapter yet.
+                </p>
               )}
 
-              {/* Textbook PDFs */}
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                margin: '28px 0 16px'
-              }}>
-                <BookOpen size={22} color="#6D28D9" />
-
-                <h3 style={{
-                  color: '#172554',
-                  margin: 0
-                }}>
-                  Textbook PDFs
-                </h3>
-              </div>
+              {/* TEXTBOOK PDF */}
+              <h3 style={{ marginTop: 30 }}>
+                <BookOpen color="#6D28D9" /> Textbook PDFs
+              </h3>
 
               {pdfLoading ? (
-                <p className="scaffold-note">
-                  Loading PDF materials...
-                </p>
+                <p>Loading PDF materials...</p>
               ) : (
                 <>
                   {pdfError && (
-                    <p style={{
-                      color: '#dc2626',
-                      background: '#fef2f2',
-                      padding: '12px',
-                      borderRadius: '9px'
-                    }}>
-                      {pdfError}
-                    </p>
+                    <p style={errorStyle}>{pdfError}</p>
                   )}
 
                   {pdfMaterials.length > 0 ? (
                     <div style={{
                       display: 'grid',
-                      gap: '16px'
+                      gap: 15
                     }}>
-                      {pdfMaterials.map((pdf) => (
+                      {pdfMaterials.map((pdf, index) => (
                         <article
-                          key={pdf.pdf_id}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: '16px',
-                            flexWrap: 'wrap',
-                            padding: '20px',
-                            border: '1px solid #e2e8f0',
-                            borderRadius: '16px',
-                            background: 'white',
-                            boxShadow: '0 4px 16px rgba(23,37,84,0.04)'
-                          }}
+                          key={pdf.pdf_id || pdf._id || index}
+                          style={panelStyle}
                         >
-                          <div style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '14px',
-                            flex: 1,
-                            minWidth: '200px'
-                          }}>
-                            <div style={{
-                              width: '48px',
-                              height: '48px',
-                              display: 'grid',
-                              placeItems: 'center',
-                              borderRadius: '12px',
-                              background: '#FEE2E2',
-                              color: '#DC2626'
-                            }}>
-                              <FileText size={25} />
-                            </div>
-
-                            <div>
-                              <strong style={{
-                                display: 'block',
-                                color: '#172554'
-                              }}>
-                                {pdf.title}
-                              </strong>
-
-                              <small style={{
-                                color: '#64748b'
-                              }}>
-                                {pdf.filename} · {(
-                                  pdf.file_size / (1024 * 1024)
-                                ).toFixed(2)} MB
-                              </small>
-                            </div>
-                          </div>
+                          <strong>{pdf.title}</strong>
+                          <p>{pdf.filename}</p>
 
                           <div style={{
                             display: 'flex',
-                            gap: '10px',
+                            gap: 10,
                             flexWrap: 'wrap'
                           }}>
                             <button
@@ -1292,12 +1672,9 @@ export default function App() {
                               className="button button-primary"
                               disabled={!!pdfActionLoading}
                               onClick={() => viewPDF(pdf)}
-                              style={{
-                                cursor: pdfActionLoading ? 'wait' : 'pointer',
-                                opacity: pdfActionLoading ? 0.6 : 1
-                              }}
                             >
                               <ExternalLink size={16} />
+
                               {pdfActionLoading === `view-${pdf.pdf_id}`
                                 ? 'Opening...'
                                 : 'View PDF'}
@@ -1308,12 +1685,9 @@ export default function App() {
                               className="button button-secondary"
                               disabled={!!pdfActionLoading}
                               onClick={() => downloadPDF(pdf)}
-                              style={{
-                                cursor: pdfActionLoading ? 'wait' : 'pointer',
-                                opacity: pdfActionLoading ? 0.6 : 1
-                              }}
                             >
                               <Download size={16} />
+
                               {pdfActionLoading === `download-${pdf.pdf_id}`
                                 ? 'Downloading...'
                                 : 'Download'}
@@ -1323,48 +1697,83 @@ export default function App() {
                       ))}
                     </div>
                   ) : (
-                    <div style={{
-                      textAlign: 'center',
-                      padding: '35px 20px',
-                      border: '1px dashed #cbd5e1',
-                      borderRadius: '16px',
-                      background: '#f8fafc'
-                    }}>
-                      <FileText size={36} color="#94a3b8" />
+                    <div style={panelStyle}>
+                      <FileText size={35} />
+                      <h3>No PDFs available</h3>
 
-                      <h3 style={{
-                        color: '#172554',
-                        marginBottom: '8px'
-                      }}>
-                        No PDFs available
-                      </h3>
-
-                      <p style={{
-                        color: '#64748b',
-                        margin: 0
-                      }}>
-                        Textbook PDFs for this chapter will appear here once uploaded by the admin.
+                      <p>
+                        Textbook PDFs will appear here once uploaded by the admin.
                       </p>
                     </div>
                   )}
                 </>
               )}
-            </div>
+            </>
           )}
         </section>
       )}
 
       <footer>
-        <a className="brand" href="/">
-          <span className="brand-mark">
-            <Sparkles size={16} />
-          </span>
-
-          <span>Edu<span>Glow</span></span>
-        </a>
+        <span className="brand">
+          <Sparkles size={16} /> EduGlow
+        </span>
 
         <span>Learning, made brighter.</span>
       </footer>
     </main>
   )
+}
+
+const inputStyle = {
+  display: 'block',
+  width: '100%',
+  boxSizing: 'border-box',
+  padding: 13,
+  margin: '8px 0 18px',
+  border: '1px solid #cbd5e1',
+  borderRadius: 10,
+  fontSize: 15,
+  fontFamily: 'inherit'
+}
+
+const errorStyle = {
+  color: '#dc2626',
+  background: '#fef2f2',
+  padding: 12,
+  borderRadius: 9
+}
+
+const panelStyle = {
+  padding: 22,
+  margin: '20px 0',
+  border: '1px solid #e2e8f0',
+  borderRadius: 16,
+  background: 'white',
+  boxShadow: '0 4px 16px rgba(23,37,84,0.04)'
+}
+
+const chapterButtonStyle = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 16,
+  width: '100%',
+  padding: 20,
+  border: '1px solid #e2e8f0',
+  borderRadius: 14,
+  background: 'white',
+  cursor: 'pointer',
+  textAlign: 'left',
+  fontFamily: 'inherit'
+}
+
+const plainButtonStyle = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 12,
+  width: '100%',
+  border: 'none',
+  background: 'transparent',
+  cursor: 'pointer',
+  textAlign: 'left',
+  fontFamily: 'inherit'
 }

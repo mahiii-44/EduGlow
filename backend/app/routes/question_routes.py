@@ -8,6 +8,7 @@ from bson import ObjectId
 from app.database.connection import db
 from app.dependencies import get_current_user
 
+
 router = APIRouter(
     prefix="/questions",
     tags=["Question Bank Management"]
@@ -111,6 +112,7 @@ def get_questions(
                 status_code=400,
                 detail="Invalid difficulty level"
             )
+
         filters["difficulty"] = difficulty
 
     questions = list(
@@ -144,7 +146,47 @@ def get_questions(
     }
 
 
-# 3. Get Single Question
+# 3. Get All Questions for Admin
+# IMPORTANT: Keep this before /{question_id}
+@router.get("/admin/all")
+def get_all_questions_for_admin(
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Admin access required"
+        )
+
+    items = list(
+        db.questions.find(
+            {"status": "active"}
+        ).sort("created_at", -1)
+    )
+
+    question_list = []
+
+    for item in items:
+        question_list.append({
+            "question_id": str(item["_id"]),
+            "question": item.get("question", ""),
+            "options": item.get("options", []),
+            "correct_answer": item.get("correct_answer", ""),
+            "explanation": item.get("explanation", ""),
+            "class_id": item.get("class_id"),
+            "subject": item.get("subject", ""),
+            "chapter": item.get("chapter", ""),
+            "difficulty": item.get("difficulty", "Medium")
+        })
+
+    return {
+        "message": "Admin questions loaded successfully",
+        "total_questions": len(question_list),
+        "questions": question_list
+    }
+
+
+# 4. Get Single Question
 @router.get("/{question_id}")
 def get_single_question(
     question_id: str,
@@ -196,7 +238,7 @@ def get_single_question(
     }
 
 
-# 4. Update Question (Admin Only)
+# 5. Update Question (Admin Only)
 @router.put("/{question_id}")
 def update_question(
     question_id: str,
@@ -252,7 +294,7 @@ def update_question(
     }
 
 
-# 5. Delete Question (Admin Only - Soft Delete)
+# 6. Delete Question (Admin Only - Soft Delete)
 @router.delete("/{question_id}")
 def delete_question(
     question_id: str,
