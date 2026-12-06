@@ -1,4 +1,8 @@
+
 import uuid
+import logging
+import traceback
+
 from io import BytesIO
 from datetime import datetime, timezone
 
@@ -17,8 +21,18 @@ from fastapi.responses import RedirectResponse
 
 from app.database.connection import db
 from app.dependencies import get_current_user
-from app.cloudinary_config import CLOUDINARY_CLOUD_NAME
 
+
+# --------------------------------------------------
+# LOGGER
+# --------------------------------------------------
+
+logger = logging.getLogger("eduglow.pdf")
+
+
+# --------------------------------------------------
+# ROUTER CONFIGURATION
+# --------------------------------------------------
 
 router = APIRouter(
     prefix="/pdf-materials",
@@ -93,33 +107,55 @@ async def upload_pdf(
             detail="The uploaded file is not a valid PDF"
         )
 
-    public_id = f"{uuid.uuid4().hex}.pdf"
+    # Unique Cloudinary public ID
+    public_id = uuid.uuid4().hex
 
     cloudinary_result = None
 
     try:
 
-        # Upload PDF to Cloudinary
+        # ------------------------------------------
+        # STEP 1: UPLOAD TO CLOUDINARY
+        # ------------------------------------------
+
+        logger.info("Starting Cloudinary PDF upload")
+
         cloudinary_result = cloudinary.uploader.upload(
             BytesIO(content),
             resource_type="raw",
             folder="eduglow/pdfs",
             public_id=public_id,
-            overwrite=False
+            overwrite=False,
+            use_filename=False,
+            unique_filename=False
         )
 
         cloudinary_url = cloudinary_result.get("secure_url")
 
         if not cloudinary_url:
-            raise Exception("Cloudinary did not return a secure URL")
+            raise RuntimeError(
+                "Cloudinary did not return a secure URL"
+            )
 
-        # Save PDF metadata in MongoDB
+        logger.info(
+            "Cloudinary upload successful. Public ID: %s",
+            cloudinary_result.get("public_id")
+        )
+
+        # ------------------------------------------
+        # STEP 2: SAVE METADATA TO MONGODB
+        # ------------------------------------------
+
         pdf_record = {
 
             "class_id": class_id,
+
             "subject_name": subject_name.strip(),
+
             "chapter_number": chapter_number,
+
             "medium": medium.strip(),
+
             "title": title.strip(),
 
             "original_filename": file.filename,
@@ -127,7 +163,9 @@ async def upload_pdf(
             "file_size": len(content),
 
             "cloudinary_public_id": cloudinary_result["public_id"],
+
             "cloudinary_url": cloudinary_url,
+
             "cloudinary_resource_type": "raw",
 
             "uploaded_by": str(current_user["_id"]),
@@ -140,27 +178,75 @@ async def upload_pdf(
 
         result = db.pdf_materials.insert_one(pdf_record)
 
+        logger.info(
+            "PDF metadata saved successfully. MongoDB ID: %s",
+            result.inserted_id
+        )
+
     except Exception as error:
 
-        # Remove uploaded Cloudinary file if DB save fails
+        # ------------------------------------------
+        # STEP 3: LOG ACTUAL ERROR
+        # ------------------------------------------
+
+        logger.error("========== PDF UPLOAD ERROR ==========")
+
+        logger.error(
+            "Error type: %s",
+            type(error).__name__
+        )
+
+        logger.error(
+            "Error message: %s",
+            str(error)
+        )
+
+        logger.error(traceback.format_exc())
+
+        logger.error("======================================")
+
+        # ------------------------------------------
+        # STEP 4: CLEANUP CLOUDINARY IF NEEDED
+        # ------------------------------------------
+
         if cloudinary_result:
 
             try:
-                cloudinary.uploader.destroy(
-                    cloudinary_result["public_id"],
-                    resource_type="raw"
-                )
-            except Exception as cleanup_error:
-                print("Cloudinary cleanup error:", str(cleanup_error))
 
-        print("PDF upload error:", str(error))
+                cleanup_result = cloudinary.uploader.destroy(
+                    cloudinary_result["public_id"],
+                    resource_type="raw",
+                    invalidate=True
+                )
+
+                logger.info(
+                    "Cloudinary cleanup result: %s",
+                    cleanup_result
+                )
+
+            except Exception as cleanup_error:
+
+                logger.error(
+                    "Cloudinary cleanup failed: %s",
+                    str(cleanup_error)
+                )
+
+                logger.error(traceback.format_exc())
+
+        # ------------------------------------------
+        # STEP 5: RETURN SAFE ERROR
+        # ------------------------------------------
 
         raise HTTPException(
             status_code=500,
-            detail="PDF upload failed. Please check Cloudinary configuration."
+            detail=(
+                "PDF upload failed. "
+                f"Error: {type(error).__name__}: {str(error)}"
+            )
         )
 
     finally:
+
         await file.close()
 
     return {
@@ -194,8 +280,11 @@ async def upload_pdf(
 def get_pdf_materials(
 
     class_id: int | None = None,
+
     subject_name: str | None = None,
+
     chapter_number: int | None = None,
+
     medium: str | None = None,
 
     current_user: dict = Depends(get_current_user)
@@ -215,12 +304,15 @@ def get_pdf_materials(
         query["class_id"] = class_id
 
     if subject_name:
+
         query["subject_name"] = subject_name
 
     if chapter_number is not None:
+
         query["chapter_number"] = chapter_number
 
     if medium:
+
         query["medium"] = medium
 
     materials = list(
@@ -238,19 +330,19 @@ def get_pdf_materials(
 
             "pdf_id": str(material["_id"]),
 
-            "title": material["title"],
+            "title": material.get("title", ""),
 
-            "class_id": material["class_id"],
+            "class_id": material.get("class_id"),
 
-            "subject_name": material["subject_name"],
+            "subject_name": material.get("subject_name"),
 
-            "chapter_number": material["chapter_number"],
+            "chapter_number": material.get("chapter_number"),
 
-            "medium": material["medium"],
+            "medium": material.get("medium"),
 
-            "filename": material["original_filename"],
+            "filename": material.get("original_filename"),
 
-            "file_size": material["file_size"],
+            "file_size": material.get("file_size"),
 
             "created_at": (
                 material["created_at"].isoformat()
@@ -289,6 +381,7 @@ def download_pdf(
 ):
 
     if not ObjectId.is_valid(pdf_id):
+
         raise HTTPException(
             status_code=400,
             detail="Invalid PDF ID"
@@ -303,6 +396,7 @@ def download_pdf(
     })
 
     if not material:
+
         raise HTTPException(
             status_code=404,
             detail="PDF material not found"
@@ -311,7 +405,7 @@ def download_pdf(
     # Student class access check
     if (
         current_user.get("role") == "student"
-        and material["class_id"] != current_user["class_id"]
+        and material.get("class_id") != current_user.get("class_id")
     ):
 
         raise HTTPException(
@@ -321,12 +415,14 @@ def download_pdf(
 
     cloudinary_url = material.get("cloudinary_url")
 
-    # Old local-storage records cannot be downloaded from Cloudinary
     if not cloudinary_url:
 
         raise HTTPException(
             status_code=404,
-            detail="This PDF is stored in old local storage. Please upload it again."
+            detail=(
+                "This PDF is stored in old local storage. "
+                "Please upload it again."
+            )
         )
 
     return RedirectResponse(
@@ -351,6 +447,7 @@ def delete_pdf(
     check_admin(current_user)
 
     if not ObjectId.is_valid(pdf_id):
+
         raise HTTPException(
             status_code=400,
             detail="Invalid PDF ID"
@@ -365,6 +462,7 @@ def delete_pdf(
     })
 
     if not material:
+
         raise HTTPException(
             status_code=404,
             detail="PDF material not found"
@@ -387,12 +485,23 @@ def delete_pdf(
                 invalidate=True
             )
 
-            if delete_result.get("result") not in ["ok", "not found"]:
-                raise Exception("Cloudinary deletion was not successful")
+            if delete_result.get("result") not in [
+                "ok",
+                "not found"
+            ]:
+
+                raise RuntimeError(
+                    f"Cloudinary deletion failed: {delete_result}"
+                )
 
         except Exception as error:
 
-            print("Cloudinary delete error:", str(error))
+            logger.error(
+                "Cloudinary delete error: %s",
+                str(error)
+            )
+
+            logger.error(traceback.format_exc())
 
             raise HTTPException(
                 status_code=500,
