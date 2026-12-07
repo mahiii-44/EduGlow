@@ -1,4 +1,3 @@
-
 import uuid
 import logging
 import traceback
@@ -6,6 +5,7 @@ import requests
 
 from io import BytesIO
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 import cloudinary.uploader
 
@@ -39,12 +39,54 @@ MAX_FILE_SIZE = 50 * 1024 * 1024
 # --------------------------------------------------
 
 def check_admin(current_user: dict):
-
     if current_user.get("role") != "admin":
         raise HTTPException(
             status_code=403,
             detail="Only admins can perform this action"
         )
+
+
+# --------------------------------------------------
+# GET PDF AND CHECK ACCESS
+# --------------------------------------------------
+
+def get_pdf_with_access(pdf_id: str, current_user: dict):
+
+    if not ObjectId.is_valid(pdf_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid PDF ID"
+        )
+
+    material = db.pdf_materials.find_one({
+        "_id": ObjectId(pdf_id),
+        "status": "active"
+    })
+
+    if not material:
+        raise HTTPException(
+            status_code=404,
+            detail="PDF material not found"
+        )
+
+    if (
+        current_user.get("role") == "student"
+        and material.get("class_id") != current_user.get("class_id")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You cannot access this PDF"
+        )
+
+    cloudinary_url = material.get("cloudinary_url")
+
+    if not cloudinary_url:
+        raise HTTPException(
+            status_code=404,
+            detail="PDF file URL not found. Please upload it again."
+        )
+
+    return material
 
 
 # --------------------------------------------------
@@ -100,7 +142,6 @@ async def upload_pdf(
     cloudinary_result = None
 
     try:
-
         logger.info("Starting Cloudinary PDF upload")
 
         cloudinary_result = cloudinary.uploader.upload(
@@ -149,18 +190,15 @@ async def upload_pdf(
             "PDF upload error: %s",
             str(error)
         )
-
         logger.error(traceback.format_exc())
 
         if cloudinary_result:
-
             try:
                 cloudinary.uploader.destroy(
                     cloudinary_result["public_id"],
                     resource_type="raw",
                     invalidate=True
                 )
-
             except Exception as cleanup_error:
                 logger.error(
                     "Cloudinary cleanup failed: %s",
@@ -169,7 +207,7 @@ async def upload_pdf(
 
         raise HTTPException(
             status_code=500,
-            detail=f"PDF upload failed: {type(error).__name__}: {str(error)}"
+            detail="PDF upload failed. Please check server logs."
         )
 
     finally:
@@ -230,9 +268,10 @@ def get_pdf_materials(
     pdf_list = []
 
     for material in materials:
+        pdf_id = str(material["_id"])
 
         pdf_list.append({
-            "pdf_id": str(material["_id"]),
+            "pdf_id": pdf_id,
             "title": material.get("title", ""),
             "class_id": material.get("class_id"),
             "subject_name": material.get("subject_name"),
@@ -245,9 +284,8 @@ def get_pdf_materials(
                 if material.get("created_at")
                 else None
             ),
-            "download_url": (
-                f"/pdf-materials/{material['_id']}/download"
-            )
+            "download_url": f"/pdf-materials/{pdf_id}/download",
+            "view_url": f"/pdf-materials/{pdf_id}/view-url"
         })
 
     return {
@@ -258,7 +296,33 @@ def get_pdf_materials(
 
 
 # --------------------------------------------------
-# VIEW / DOWNLOAD PDF
+# GET CLOUDINARY URL FOR MOBILE / BROWSER VIEWING
+# --------------------------------------------------
+
+@router.get("/{pdf_id}/view-url")
+def get_pdf_view_url(
+    pdf_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+
+    material = get_pdf_with_access(
+        pdf_id,
+        current_user
+    )
+
+    logger.info(
+        "PDF view URL requested: %s",
+        material.get("title")
+    )
+
+    return {
+        "url": material["cloudinary_url"],
+        "title": material.get("title", "Study Material")
+    }
+
+
+# --------------------------------------------------
+# DOWNLOAD PDF THROUGH BACKEND
 # --------------------------------------------------
 
 @router.get("/{pdf_id}/download")
@@ -267,50 +331,19 @@ def download_pdf(
     current_user: dict = Depends(get_current_user)
 ):
 
-    if not ObjectId.is_valid(pdf_id):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid PDF ID"
-        )
-
-    material = db.pdf_materials.find_one({
-        "_id": ObjectId(pdf_id),
-        "status": "active"
-    })
-
-    if not material:
-        raise HTTPException(
-            status_code=404,
-            detail="PDF material not found"
-        )
-
-    # Student class access check
-    if (
-        current_user.get("role") == "student"
-        and material.get("class_id") != current_user.get("class_id")
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="You cannot access this PDF"
-        )
-
-    cloudinary_url = material.get("cloudinary_url")
-
-    if not cloudinary_url:
-        raise HTTPException(
-            status_code=404,
-            detail="PDF file URL not found. Please upload it again."
-        )
+    material = get_pdf_with_access(
+        pdf_id,
+        current_user
+    )
 
     try:
-
         logger.info(
             "Downloading PDF from Cloudinary: %s",
             material.get("title")
         )
 
         cloudinary_response = requests.get(
-            cloudinary_url,
+            material["cloudinary_url"],
             timeout=(10, 90)
         )
 
@@ -319,10 +352,6 @@ def download_pdf(
         pdf_content = cloudinary_response.content
 
         if not pdf_content.startswith(b"%PDF-"):
-            logger.error(
-                "Cloudinary response is not a valid PDF"
-            )
-
             raise HTTPException(
                 status_code=502,
                 detail="Cloudinary did not return a valid PDF file"
@@ -333,7 +362,6 @@ def download_pdf(
             or "eduglow-study-material.pdf"
         )
 
-        # Prevent unsafe characters in response header
         filename = (
             filename
             .replace('"', "")
@@ -341,25 +369,29 @@ def download_pdf(
             .replace("\n", "")
         )
 
-        logger.info(
-            "PDF successfully retrieved: %s bytes",
-            len(pdf_content)
+        # ASCII fallback plus UTF-8 filename support
+        safe_ascii_filename = (
+            filename.encode("ascii", "ignore")
+            .decode("ascii")
+            .replace("\\", "")
         )
+
+        encoded_filename = quote(filename)
 
         return Response(
             content=pdf_content,
             media_type="application/pdf",
             headers={
                 "Content-Disposition": (
-                    f'inline; filename="{filename}"'
+                    f'attachment; filename="{safe_ascii_filename}"; '
+                    f"filename*=UTF-8''{encoded_filename}"
                 ),
                 "Content-Length": str(len(pdf_content)),
-                "Cache-Control": "private, max-age=3600"
+                "Cache-Control": "private, no-store"
             }
         )
 
     except requests.RequestException as error:
-
         logger.error(
             "Cloudinary PDF retrieval failed: %s",
             str(error)
@@ -403,9 +435,7 @@ def delete_pdf(
     public_id = material.get("cloudinary_public_id")
 
     if public_id:
-
         try:
-
             resource_type = material.get(
                 "cloudinary_resource_type",
                 "raw"
@@ -426,7 +456,6 @@ def delete_pdf(
                 )
 
         except Exception as error:
-
             logger.error(
                 "Cloudinary delete error: %s",
                 str(error)

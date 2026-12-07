@@ -1,9 +1,7 @@
-﻿
-import pymupdf
+﻿import pymupdf
 from pathlib import Path
 
 folder = Path("uploads/pdfs")
-
 files = [
     "class-10-tamil-tamil-medium.pdf",
     "10th_English_Text.pdf",
@@ -13,18 +11,11 @@ files = [
 
 with open("textbook_toc.txt", "w", encoding="utf-8") as out:
     for filename in files:
-        path = folder / filename
+        doc = pymupdf.open(folder / filename)
         out.write(f"\n\n========== {filename} ==========\n")
+        for i, page in enumerate(doc):
+            text = page.get_text()
+            if any(word in text.lower() for word in ["பொருளடக்கம்", "பாடப்பொருள்", "contents"]):
+                out.write(f"\nPDF PAGE {i+1}\n{text[:7000]}\n")
 
-        if not path.exists():
-            out.write("PDF NOT FOUND\n")
-            continue
-
-        doc = pymupdf.open(path)
-
-        for i in range(min(15, len(doc))):
-            text = doc[i].get_text()
-            out.write(f"\n--- PDF PAGE {i+1} ---\n")
-            out.write(text[:5000] + "\n")
-
-print("Extraction completed!")
+print("TOC extraction completed!")

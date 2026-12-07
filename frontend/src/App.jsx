@@ -132,6 +132,17 @@ export default function App() {
   const [loginLoading, setLoginLoading] = useState(false)
   const [loginError, setLoginError] = useState('')
 
+  // Student registration
+  const [showRegister, setShowRegister] = useState(false)
+  const [registerName, setRegisterName] = useState('')
+  const [registerEmail, setRegisterEmail] = useState('')
+  const [registerPassword, setRegisterPassword] = useState('')
+  const [registerClass, setRegisterClass] = useState('10')
+  const [registerMedium, setRegisterMedium] = useState('Tamil')
+  const [registerLoading, setRegisterLoading] = useState(false)
+  const [registerError, setRegisterError] = useState('')
+  const [registerSuccess, setRegisterSuccess] = useState('')
+
   // Academic navigation
   const [classes, setClasses] = useState([])
   const [selectedClass, setSelectedClass] = useState(null)
@@ -340,6 +351,44 @@ export default function App() {
     }
   }
 
+  // Student registration
+  const handleRegister = async (event) => {
+    event.preventDefault()
+    setRegisterLoading(true)
+    setRegisterError('')
+    setRegisterSuccess('')
+
+    try {
+      const response = await API.post('/auth/register', {
+        name: registerName.trim(),
+        email: registerEmail.trim().toLowerCase(),
+        password: registerPassword,
+        class_id: Number(registerClass),
+        medium: registerMedium
+      })
+
+      setLoginEmail(registerEmail.trim().toLowerCase())
+      setLoginPassword('')
+      setRegisterSuccess(
+        response.data?.message ||
+        'Registration successful. Please login.'
+      )
+      setShowRegister(false)
+      setRegisterName('')
+      setRegisterEmail('')
+      setRegisterPassword('')
+      setRegisterClass('10')
+      setRegisterMedium('Tamil')
+    } catch (err) {
+      setRegisterError(
+        err.response?.data?.detail ||
+        'Registration failed. Please check your details.'
+      )
+    } finally {
+      setRegisterLoading(false)
+    }
+  }
+
   // Logout
   const handleLogout = () => {
     localStorage.removeItem('eduglow_token')
@@ -544,7 +593,7 @@ export default function App() {
     }
   }
 
-  // View PDF
+  // View PDF - open the authenticated Cloudinary URL in a new tab
   const viewPDF = async (pdf) => {
     const pdfWindow = window.open('about:blank', '_blank')
 
@@ -557,26 +606,26 @@ export default function App() {
     setPdfError('')
 
     try {
-      const response = await API.get(pdf.download_url, {
-        responseType: 'blob',
-        headers: { Accept: 'application/pdf' }
-      })
+      const response = await API.get(
+        `/pdf-materials/${pdf.pdf_id}/view-url`
+      )
 
-      const type = response.headers['content-type'] || ''
+      const pdfUrl = response.data?.url
 
-      if (!type.toLowerCase().includes('application/pdf')) {
-        throw new Error(
-          'The server did not return a PDF file.'
-        )
+      if (!pdfUrl) {
+        throw new Error('PDF URL not found.')
       }
 
-      const url = URL.createObjectURL(response.data)
-      pdfWindow.location.replace(url)
+      pdfWindow.location.href = pdfUrl
     } catch (err) {
-      if (!pdfWindow.closed) pdfWindow.close()
+      if (pdfWindow && !pdfWindow.closed) {
+        pdfWindow.close()
+      }
 
       setPdfError(
-        err.response?.data?.detail || err.message
+        err.response?.data?.detail ||
+        err.message ||
+        'Unable to open PDF.'
       )
     } finally {
       setPdfActionLoading('')
@@ -795,58 +844,211 @@ export default function App() {
           placeItems: 'center',
           padding: 20
         }}>
-          <form onSubmit={handleLogin} style={{
-            width: '100%',
-            maxWidth: 430,
-            padding: 35,
-            borderRadius: 22,
-            background: 'white',
-            border: '1px solid #e2e8f0',
-            boxShadow: '0 12px 35px rgba(23,37,84,0.08)'
-          }}>
-            <div className="eyebrow">WELCOME BACK</div>
-            <h2>Login to EduGlow</h2>
-            <p>Sign in to continue your learning journey.</p>
+          {!showRegister ? (
+            <form onSubmit={handleLogin} style={{
+              width: '100%',
+              maxWidth: 430,
+              padding: 35,
+              borderRadius: 22,
+              background: 'white',
+              border: '1px solid #e2e8f0',
+              boxShadow: '0 12px 35px rgba(23,37,84,0.08)',
+              boxSizing: 'border-box'
+            }}>
+              <div className="eyebrow">WELCOME BACK</div>
+              <h2>Login to EduGlow</h2>
+              <p>Sign in to continue your learning journey.</p>
 
-            <label>Email address</label>
-            <input
-              type="email"
-              required
-              value={loginEmail}
-              onChange={e => setLoginEmail(e.target.value)}
-              placeholder="Enter your email"
-              autoComplete="email"
-              style={inputStyle}
-            />
+              {registerSuccess && (
+                <p style={{
+                  color: '#15803d',
+                  background: '#f0fdf4',
+                  padding: 12,
+                  borderRadius: 9
+                }}>
+                  {registerSuccess}
+                </p>
+              )}
 
-            <label>Password</label>
-            <input
-              type="password"
-              required
-              value={loginPassword}
-              onChange={e => setLoginPassword(e.target.value)}
-              placeholder="Enter your password"
-              autoComplete="current-password"
-              style={inputStyle}
-            />
+              <label>Email address</label>
+              <input
+                type="email"
+                required
+                value={loginEmail}
+                onChange={e => setLoginEmail(e.target.value)}
+                placeholder="Enter your email"
+                autoComplete="email"
+                style={inputStyle}
+              />
 
-            {loginError && (
-              <p style={errorStyle}>{loginError}</p>
-            )}
+              <label>Password</label>
+              <input
+                type="password"
+                required
+                value={loginPassword}
+                onChange={e => setLoginPassword(e.target.value)}
+                placeholder="Enter your password"
+                autoComplete="current-password"
+                style={inputStyle}
+              />
 
-            <button
-              type="submit"
-              disabled={loginLoading}
-              className="button button-primary"
-              style={{
-                width: '100%',
-                justifyContent: 'center'
-              }}
-            >
-              <LogIn size={17} />
-              {loginLoading ? 'Signing in...' : 'Login to EduGlow'}
-            </button>
-          </form>
+              {loginError && (
+                <p style={errorStyle}>{loginError}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={loginLoading}
+                className="button button-primary"
+                style={{
+                  width: '100%',
+                  justifyContent: 'center'
+                }}
+              >
+                <LogIn size={17} />
+                {loginLoading ? 'Signing in...' : 'Login to EduGlow'}
+              </button>
+
+              <p style={{ textAlign: 'center', marginTop: 22 }}>
+                New student?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowRegister(true)
+                    setLoginError('')
+                    setRegisterError('')
+                    setRegisterSuccess('')
+                  }}
+                  style={{
+                    border: 'none',
+                    background: 'none',
+                    color: '#6D28D9',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    fontSize: 'inherit'
+                  }}
+                >
+                  Create an account
+                </button>
+              </p>
+            </form>
+          ) : (
+            <form onSubmit={handleRegister} style={{
+              width: '100%',
+              maxWidth: 430,
+              padding: 35,
+              borderRadius: 22,
+              background: 'white',
+              border: '1px solid #e2e8f0',
+              boxShadow: '0 12px 35px rgba(23,37,84,0.08)',
+              boxSizing: 'border-box'
+            }}>
+              <div className="eyebrow">JOIN EDUGLOW</div>
+              <h2>Create Student Account</h2>
+              <p>Register to start your learning journey.</p>
+
+              <label>Full name</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={100}
+                value={registerName}
+                onChange={e => setRegisterName(e.target.value)}
+                placeholder="Enter your name"
+                autoComplete="name"
+                style={inputStyle}
+              />
+
+              <label>Email address</label>
+              <input
+                type="email"
+                required
+                value={registerEmail}
+                onChange={e => setRegisterEmail(e.target.value)}
+                placeholder="Enter your email"
+                autoComplete="email"
+                style={inputStyle}
+              />
+
+              <label>Password</label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={registerPassword}
+                onChange={e => setRegisterPassword(e.target.value)}
+                placeholder="Create a password (minimum 8 characters)"
+                autoComplete="new-password"
+                style={inputStyle}
+              />
+
+              <label>Class</label>
+              <select
+                required
+                value={registerClass}
+                onChange={e => setRegisterClass(e.target.value)}
+                style={inputStyle}
+              >
+                {Array.from({ length: 12 }, (_, index) => index + 1).map(
+                  classNumber => (
+                    <option key={classNumber} value={String(classNumber)}>
+                      Class {classNumber}
+                    </option>
+                  )
+                )}
+              </select>
+
+              <label>Medium</label>
+              <select
+                required
+                value={registerMedium}
+                onChange={e => setRegisterMedium(e.target.value)}
+                style={inputStyle}
+              >
+                <option value="Tamil">Tamil Medium</option>
+                <option value="English">English Medium</option>
+              </select>
+
+              {registerError && (
+                <p style={errorStyle}>{registerError}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={registerLoading}
+                className="button button-primary"
+                style={{
+                  width: '100%',
+                  justifyContent: 'center'
+                }}
+              >
+                <GraduationCap size={17} />
+                {registerLoading ? 'Creating account...' : 'Create Account'}
+              </button>
+
+              <p style={{ textAlign: 'center', marginTop: 22 }}>
+                Already have an account?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowRegister(false)
+                    setRegisterError('')
+                  }}
+                  style={{
+                    border: 'none',
+                    background: 'none',
+                    color: '#6D28D9',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    fontSize: 'inherit'
+                  }}
+                >
+                  Login
+                </button>
+              </p>
+            </form>
+          )}
         </section>
 
         <footer>EduGlow · Learning, made brighter.</footer>
