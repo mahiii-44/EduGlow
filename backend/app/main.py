@@ -31,12 +31,20 @@ from app.routes.pdf_routes import router as pdf_router
 from app.routes.feedback_routes import router as feedback_router
 
 
-# Load environment variables
+# --------------------------------------------------
+# LOAD ENVIRONMENT VARIABLES
+# --------------------------------------------------
+
 load_dotenv()
 
 
+# --------------------------------------------------
+# APPLICATION LIFESPAN
+# --------------------------------------------------
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+
     check_database_connection()
     initialize_collections()
 
@@ -47,6 +55,10 @@ async def lifespan(app: FastAPI):
     print("EduGlow backend stopped.")
 
 
+# --------------------------------------------------
+# FASTAPI APPLICATION
+# --------------------------------------------------
+
 app = FastAPI(
     title="EduGlow API",
     description="AI Powered Tamil Nadu State Board Smart Learning Platform",
@@ -55,10 +67,20 @@ app = FastAPI(
 )
 
 
-# CORS Configuration
+# --------------------------------------------------
+# CORS CONFIGURATION
+# --------------------------------------------------
+
 default_origins = [
+    # Vite development frontend
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+
+    # Current frontend port
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
+
+    # Production frontend
     "https://edu-glow-five.vercel.app"
 ]
 
@@ -70,9 +92,16 @@ environment_origins = [
     if origin.strip()
 ]
 
-allowed_origins = list(set(default_origins + environment_origins))
+allowed_origins = list(
+    set(default_origins + environment_origins)
+)
 
-print("CORS allowed origins:", allowed_origins)
+print("===================================")
+print("EduGlow CORS Configuration")
+print("===================================")
+
+for origin in allowed_origins:
+    print("Allowed:", origin)
 
 app.add_middleware(
     CORSMiddleware,
@@ -83,7 +112,10 @@ app.add_middleware(
 )
 
 
-# Rate Limiting Configuration
+# --------------------------------------------------
+# RATE LIMITING CONFIGURATION
+# --------------------------------------------------
+
 app.state.limiter = limiter
 
 app.add_exception_handler(
@@ -92,7 +124,10 @@ app.add_exception_handler(
 )
 
 
-# Register API Routers
+# --------------------------------------------------
+# REGISTER API ROUTERS
+# --------------------------------------------------
+
 app.include_router(auth_router)
 app.include_router(student_router)
 app.include_router(academic_router)
@@ -110,25 +145,41 @@ app.include_router(pdf_router)
 app.include_router(feedback_router)
 
 
+# --------------------------------------------------
+# HOME ROUTE
+# --------------------------------------------------
+
 @app.get("/")
 def home():
+
     return {
         "message": "Welcome to EduGlow API",
         "status": "running"
     }
 
 
+# --------------------------------------------------
+# HEALTH CHECK
+# --------------------------------------------------
+
 @app.get("/health")
 def health_check():
+
     return {
         "status": "healthy",
         "application": "EduGlow"
     }
 
 
+# --------------------------------------------------
+# DATABASE HEALTH CHECK
+# --------------------------------------------------
+
 @app.get("/db-health")
 def database_health():
+
     try:
+
         check_database_connection()
 
         return {
@@ -137,6 +188,7 @@ def database_health():
         }
 
     except Exception as error:
+
         return {
             "database": "disconnected",
             "status": "error",

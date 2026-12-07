@@ -4,37 +4,24 @@ from typing import Literal, Optional
 
 
 class DoubtRequest(BaseModel):
-    question: str = Field(
-        ...,
-        min_length=2,
-        max_length=2000
-    )
+    question: str = Field(..., min_length=2, max_length=2000)
 
-    class_id: int = Field(
-        ...,
-        ge=1,
-        le=12
-    )
+    class_id: int = Field(..., ge=1, le=12)
 
-    subject: str = Field(
-        ...,
-        min_length=2,
-        max_length=100
-    )
+    subject: str = Field(..., min_length=2, max_length=100)
 
-    language: Literal[
-        "Tamil",
-        "English",
-        "Tanglish"
-    ] = "Tamil"
+    language: Literal["Tamil", "English", "Tanglish"] = "Tamil"
 
     chapter_number: Optional[int] = Field(
         default=None,
         ge=1,
-        le=8
+        le=100
     )
 
-    conversation_id: Optional[str] = None
+    conversation_id: Optional[str] = Field(
+        default=None,
+        max_length=100
+    )
 
 
 class DoubtResponse(BaseModel):

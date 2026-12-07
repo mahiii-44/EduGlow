@@ -4,6 +4,7 @@ from typing import Literal
 
 
 class NotesRequest(BaseModel):
+
     class_id: int = Field(..., ge=1, le=12)
 
     subject: str = Field(
@@ -17,6 +18,17 @@ class NotesRequest(BaseModel):
         min_length=2,
         max_length=150
     )
+
+    chapter_number: int = Field(
+        ...,
+        ge=1,
+        le=50
+    )
+
+    medium: Literal[
+        "Tamil",
+        "English"
+    ] = "Tamil"
 
     language: Literal[
         "Tamil",
@@ -36,10 +48,13 @@ class NotesRequest(BaseModel):
 
 
 class NotesResponse(BaseModel):
+
     title: str
     content: str
     class_id: int
     subject: str
     chapter: str
+    chapter_number: int
+    medium: str
     language: str
     note_type: str
