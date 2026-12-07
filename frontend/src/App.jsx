@@ -593,7 +593,7 @@ export default function App() {
     }
   }
 
-  // View PDF - open the authenticated Cloudinary URL in a new tab
+  // View PDF through the authenticated backend as an inline PDF blob
   const viewPDF = async (pdf) => {
     const pdfWindow = window.open('about:blank', '_blank')
 
@@ -602,21 +602,43 @@ export default function App() {
       return
     }
 
+    // Prevent the opened tab from accessing the parent page.
+    pdfWindow.opener = null
+
     setPdfActionLoading(`view-${pdf.pdf_id}`)
     setPdfError('')
 
     try {
       const response = await API.get(
-        `/pdf-materials/${pdf.pdf_id}/view-url`
+        `/pdf-materials/${pdf.pdf_id}/view`,
+        {
+          responseType: 'blob',
+          headers: { Accept: 'application/pdf' }
+        }
       )
 
-      const pdfUrl = response.data?.url
+      const contentType =
+        response.headers['content-type'] ||
+        response.data?.type ||
+        ''
 
-      if (!pdfUrl) {
-        throw new Error('PDF URL not found.')
+      if (!contentType.toLowerCase().includes('application/pdf')) {
+        throw new Error('The server did not return a valid PDF file.')
       }
 
-      pdfWindow.location.href = pdfUrl
+      const pdfBlob = response.data instanceof Blob
+        ? response.data
+        : new Blob([response.data], { type: 'application/pdf' })
+
+      if (pdfBlob.size < 5) {
+        throw new Error('The PDF file is empty or incomplete.')
+      }
+
+      const pdfUrl = URL.createObjectURL(pdfBlob)
+      pdfWindow.location.replace(pdfUrl)
+
+      // Keep the object URL alive while the browser PDF viewer is using it.
+      setTimeout(() => URL.revokeObjectURL(pdfUrl), 10 * 60 * 1000)
     } catch (err) {
       if (pdfWindow && !pdfWindow.closed) {
         pdfWindow.close()

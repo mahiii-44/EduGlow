@@ -285,7 +285,7 @@ def get_pdf_materials(
                 else None
             ),
             "download_url": f"/pdf-materials/{pdf_id}/download",
-            "view_url": f"/pdf-materials/{pdf_id}/view-url"
+            "view_url": f"/pdf-materials/{pdf_id}/view"
         })
 
     return {
@@ -319,6 +319,85 @@ def get_pdf_view_url(
         "url": material["cloudinary_url"],
         "title": material.get("title", "Study Material")
     }
+
+
+# --------------------------------------------------
+# VIEW PDF INLINE THROUGH BACKEND (MOBILE + DESKTOP)
+# --------------------------------------------------
+
+@router.get("/{pdf_id}/view")
+def view_pdf(
+    pdf_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    material = get_pdf_with_access(
+        pdf_id,
+        current_user
+    )
+
+    try:
+        logger.info(
+            "Viewing PDF from Cloudinary: %s",
+            material.get("title")
+        )
+
+        cloudinary_response = requests.get(
+            material["cloudinary_url"],
+            timeout=(10, 90)
+        )
+        cloudinary_response.raise_for_status()
+
+        pdf_content = cloudinary_response.content
+
+        if not pdf_content.startswith(b"%PDF-"):
+            raise HTTPException(
+                status_code=502,
+                detail="Cloudinary did not return a valid PDF file"
+            )
+
+        filename = (
+            material.get("original_filename")
+            or "eduglow-study-material.pdf"
+        )
+        filename = (
+            filename
+            .replace('"', "")
+            .replace("\\", "")
+            .replace("\r", "")
+            .replace("\n", "")
+        )
+
+        safe_ascii_filename = (
+            filename.encode("ascii", "ignore")
+            .decode("ascii")
+            .replace("\\", "")
+        )
+        encoded_filename = quote(filename)
+
+        return Response(
+            content=pdf_content,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": (
+                    f'inline; filename="{safe_ascii_filename}"; '
+                    f"filename*=UTF-8''{encoded_filename}"
+                ),
+                "Content-Length": str(len(pdf_content)),
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff"
+            }
+        )
+
+    except requests.RequestException as error:
+        logger.error(
+            "Cloudinary PDF viewing failed: %s",
+            str(error)
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to retrieve PDF from Cloudinary"
+        )
 
 
 # --------------------------------------------------
